@@ -28,11 +28,10 @@ const FENCE = /^---[ \t]*$/;
 
 export function readFrontmatter(content: string): Frontmatter {
   // Ignore a BOM only while extracting metadata, never in returned/saved content.
-  const markdown = content.startsWith('﻿') ? content.slice(1) : content;
+  const markdown = content.startsWith('\uFEFF') ? content.slice(1) : content;
   const lines = markdown.split('\n');
   const line = (index: number): string => lines[index]!.replace(/\r$/, '');
-  // The opener must be a complete first line; a lone fence at end of input is not frontmatter.
-  if (lines.length < 2 || !FENCE.test(line(0))) return { data: {}, body: markdown, readable: true };
+  if (!FENCE.test(line(0))) return { data: {}, body: markdown, readable: true };
   let close = 1;
   while (close < lines.length && !FENCE.test(line(close))) close += 1;
   if (close >= lines.length) return { data: {}, body: markdown, readable: false };
