@@ -410,26 +410,46 @@ export class VaultStore {
     return saved as SavedVersion;
   }
 
-  async history(input: string): Promise<HistoryEntry[]> {
-    const path = notePath(input);
+  private async versions(path: string): Promise<SavedVersion[]> {
     const dir = await this.historyDirectory(path);
     let files: string[];
     try { files = await readdir(dir); }
     catch (error) { if (hasCode(error, 'ENOENT')) return []; throw error; }
-    const versions: HistoryEntry[] = [];
+    const versions: SavedVersion[] = [];
     for (const file of files) {
       if (!file.endsWith('.json') || !VERSION_PATTERN.test(file.slice(0, -5))) continue;
-      const { version, hash: contentHash, createdAt } = await this.loadVersion(path, file.slice(0, -5));
-      versions.push({ version, hash: contentHash, createdAt });
+      versions.push(await this.loadVersion(path, file.slice(0, -5)));
     }
     return versions.sort((a, b) => b.createdAt - a.createdAt || b.version.localeCompare(a.version));
   }
 
-  async restore(input: string, version: string, expectedHash?: string): Promise<Note> {
+  // Saved versions hold full content, so a connection sees them only back to the newest one above its clearance.
+  private async visibleVersions(path: string, clearance: Clearance): Promise<SavedVersion[]> {
+    // Anything at the path that exists but cannot be read counts as a hidden current note.
+    const current = await this.current(path).catch(() => 'unreadable' as const);
+    if (current === 'unreadable' || (current && !allows(clearance, current.sensitivity))) return [];
+    const visible: SavedVersion[] = [];
+    for (const saved of await this.versions(path)) {
+      if (!allows(clearance, classify(saved.content).level)) break;
+      visible.push(saved);
+    }
+    return visible;
+  }
+
+  async history(input: string, clearance?: Clearance): Promise<HistoryEntry[]> {
+    const path = notePath(input);
+    const versions = clearance === undefined ? await this.versions(path) : await this.visibleVersions(path, clearance);
+    return versions.map(({ version, hash: contentHash, createdAt }) => ({ version, hash: contentHash, createdAt }));
+  }
+
+  async restore(input: string, version: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
     const path = notePath(input);
     return this.serialized(async () => {
-      const saved = await this.loadVersion(path, version);
-      return this.writeUnlocked(path, saved.content, expectedHash);
+      if (clearance === undefined) return this.writeUnlocked(path, (await this.loadVersion(path, version)).content, expectedHash);
+      if (!VERSION_PATTERN.test(version)) throw new VaultError('INVALID_VERSION', 'Invalid history version.');
+      const saved = (await this.visibleVersions(path, clearance)).find(candidate => candidate.version === version);
+      if (!saved) throw notFound();
+      return this.writeUnlocked(path, saved.content, expectedHash, clearance);
     });
   }
 }

@@ -1,4 +1,5 @@
 import { readFile, symlink, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { VaultScope } from '../src/scope.js';
@@ -120,5 +121,68 @@ describe('writing by clearance', () => {
       expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
     }
     await expect(fx.store.remove('Link.md')).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
+  });
+});
+
+describe('history by clearance', () => {
+  const save = async (path: string, content: string) => { await fx.store.write(path, content); await delay(3); };
+
+  it('lists history only back to the last version above clearance', async () => {
+    await save('Flow.md', text('internal', 'A'));
+    await save('Flow.md', text('confidential', 'B'));                      // saves A
+    await save('Flow.md', text('confidential', 'C'));                      // saves B
+    await writeFile(join(fx.vault, 'Flow.md'), text('internal', 'D'));     // the owner lowers it in Obsidian
+    await save('Flow.md', text('internal', 'E'));                          // saves D
+    const all = await fx.store.history('Flow.md');
+    expect(all).toHaveLength(3);
+    const internal = new VaultScope(fx.store, 'internal'), confidential = new VaultScope(fx.store, 'confidential');
+    expect(await confidential.history('Flow.md')).toEqual(all);
+    expect(await internal.history('Flow.md')).toEqual([all[0]]);
+    const unknown = await internal.restore('Flow.md', `1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`).catch(error => error);
+    for (const closed of [all[1]!, all[2]!]) {
+      const error = await internal.restore('Flow.md', closed.version).catch(e => e);
+      expect({ code: error.code, message: error.message }).toEqual({ code: unknown.code, message: unknown.message });
+    }
+    expect((await internal.restore('Flow.md', all[0]!.version)).content).toBe(text('internal', 'D'));
+  });
+
+  it('hides all history while the note is hidden and after a hidden note is removed', async () => {
+    await save('Area/Confidential.md', text('confidential', 'Edited'));
+    const internal = new VaultScope(fx.store, 'internal');
+    expect(await internal.history('Area/Confidential.md')).toEqual([]);
+    await save('Gone.md', text('internal', 'old'));
+    await save('Gone.md', text('confidential', 'raised'));
+    await fx.store.remove('Gone.md');
+    expect(await internal.history('Gone.md')).toEqual([]);
+    for (const version of await fx.store.history('Gone.md'))
+      await expect(internal.restore('Gone.md', version.version, '')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(fx.store.read('Gone.md')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('refuses a restore that would lower the label and restores a removed visible note', async () => {
+    await save('Keep.md', text('internal', 'first'));
+    await save('Keep.md', text('confidential', 'second'));
+    const confidential = new VaultScope(fx.store, 'confidential');
+    const [version] = await confidential.history('Keep.md');
+    await expect(confidential.restore('Keep.md', version!.version)).rejects.toMatchObject({ code: 'SENSITIVITY_REFUSED' });
+    expect((await fx.store.read('Keep.md')).content).toBe(text('confidential', 'second'));
+    const internal = new VaultScope(fx.store, 'internal');
+    const note = await internal.read('Unlabeled.md');
+    await internal.remove('Unlabeled.md', note.hash);
+    const [removed] = await internal.history('Unlabeled.md');
+    expect((await internal.restore('Unlabeled.md', removed!.version, '')).hash).toBe(note.hash);
+    await expect(internal.restore('Unlabeled.md', 'not-a-version')).rejects.toMatchObject({ code: 'INVALID_VERSION' });
+  });
+
+  it('answers history and restore like a missing path when what is at the path cannot be classified', async () => {
+    const internal = new VaultScope(fx.store, 'internal');
+    const version = `1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`;
+    const missing = await internal.restore('Missing.md', version).catch(error => error);
+    await symlink(join(fx.vault, 'Public.md'), join(fx.vault, 'Link.md'));
+    for (const path of ['Link.md', 'Area/Secret.md/x.md']) {
+      expect(await internal.history(path)).toEqual([]);
+      const error = await internal.restore(path, version).catch(caught => caught);
+      expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
+    }
   });
 });
