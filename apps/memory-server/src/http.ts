@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createMcp } from './mcp.js';
 import type { VaultStore } from './vault.js';
 import type { Maintenance } from './state.js';
-import { validateVaults, type VaultBinding } from './config.js';
+import { credentialsOf, validateVaults, type VaultBinding } from './config.js';
 
 export type HttpOptions = { port: number; host?: string; capabilityUrl?: boolean } &
   ({ vaults: VaultBinding[] } | { store: VaultStore; maintenance: Maintenance; token: string });
@@ -29,7 +29,9 @@ async function body(req: IncomingMessage) {
 
 export async function startHttp(options: HttpOptions) {
   const vaults = 'vaults' in options ? options.vaults : [{ id: 'personal', store: options.store, maintenance: options.maintenance, token: options.token }];
-  if (vaults.some(v => v.token.length < 32 || /[\s/?#%\\]|[^\x21-\x7e]/.test(v.token) || new URL(`http://localhost/${v.token}/mcp`).pathname !== `/${v.token}/mcp`)) throw new Error('Each HTTP token must have at least 32 bytes and be URL-safe');
+  const pairs = vaults.flatMap(vault => credentialsOf(vault).map(credential => ({ vault, credential })));
+  const unusable = ({ credential: { token } }: (typeof pairs)[number]) => token.length < 32 || /[\s/?#%\\]|[^\x21-\x7e]/.test(token) || new URL(`http://localhost/${token}/mcp`).pathname !== `/${token}/mcp`;
+  if (vaults.some(vault => !credentialsOf(vault).length) || pairs.some(unusable)) throw new Error('Each HTTP token must have at least 32 bytes and be URL-safe');
   await validateVaults(vaults);
   const host = options.host ?? '127.0.0.1';
   if (!['127.0.0.1', '::1'].includes(host)) throw new Error('Use a local reverse proxy; the listener must bind loopback');
@@ -37,19 +39,19 @@ export async function startHttp(options: HttpOptions) {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const target = new URL(req.url ?? '/', 'http://localhost');
-      const bearer = vaults.find(v => equal(req.headers.authorization ?? '', `Bearer ${v.token}`));
-      const capability = options.capabilityUrl ? vaults.find(v => equal(target.pathname, `/${v.token}/mcp`)) : undefined;
+      const bearer = pairs.find(p => equal(req.headers.authorization ?? '', `Bearer ${p.credential.token}`));
+      const capability = options.capabilityUrl ? pairs.find(p => equal(target.pathname, `/${p.credential.token}/mcp`)) : undefined;
       // A credential selects exactly one vault. Never resolve scope from tool arguments.
       if ((req.headers.authorization && !bearer) || (bearer && capability && bearer !== capability)) { respond(res, 401, 'Unauthorized'); return; }
-      const vault = bearer ?? capability;
-      if (!vault) { respond(res, 401, 'Unauthorized'); return; }
+      const match = bearer ?? capability;
+      if (!match) { respond(res, 401, 'Unauthorized'); return; }
       const capabilityPath = capability !== undefined;
       if (target.pathname !== '/mcp' && !capabilityPath) { respond(res, 404, 'Not found'); return; }
       if (req.headers.origin) { respond(res, 403, 'Browser origins are not allowed'); return; }
       if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); respond(res, 405, 'Method not allowed'); return; }
       if ((req.headers['content-type'] ?? '').split(';', 1)[0]!.trim().toLowerCase() !== 'application/json') { respond(res, 415, 'Expected JSON'); return; }
       const parsed = await body(req);
-      const mcp = createMcp(vault.store, vault.maintenance, vault.id);
+      const mcp = createMcp(match.vault.store, match.vault.maintenance, match.vault.id, match.credential.clearance);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       res.on('close', () => { void mcp.close().catch(() => {}); });
       await mcp.connect(transport);

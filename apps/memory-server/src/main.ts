@@ -2,13 +2,17 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { loadVaults, selectVault } from './config.js';
 import { createMcp } from './mcp.js';
 import { startHttp } from './http.js';
+import { parseClearance } from './sensitivity.js';
 
 async function main() {
+  const local = process.argv.includes('--maintenance') || process.argv.includes('--stdio');
+  // Only local modes read MEMORIES_CLEARANCE; HTTP clearances come from credentials.
+  const clearance = local ? parseClearance(process.env.MEMORIES_CLEARANCE) : 'internal';
   const vaults = await loadVaults(process.env);
-  if (process.argv.includes('--maintenance') || process.argv.includes('--stdio')) {
+  if (local) {
     const vault = selectVault(vaults, process.env.MEMORIES_VAULT_ID);
-    if (process.argv.includes('--maintenance')) { process.stdout.write(JSON.stringify(await vault.maintenance.refresh(), null, 2) + '\n'); return; }
-    await createMcp(vault.store, vault.maintenance, vault.id).connect(new StdioServerTransport());
+    if (process.argv.includes('--maintenance')) { process.stdout.write(JSON.stringify({ ...(await vault.maintenance.refresh(clearance)), ...(await vault.maintenance.levels()) }, null, 2) + '\n'); return; }
+    await createMcp(vault.store, vault.maintenance, vault.id, clearance).connect(new StdioServerTransport());
     return;
   }
   const interval = Number(process.env.MEMORIES_MAINTENANCE_SECONDS ?? '900');

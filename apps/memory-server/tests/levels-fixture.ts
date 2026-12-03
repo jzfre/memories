@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Maintenance } from '../src/state.js';
 import type { Clearance } from '../src/sensitivity.js';
 import { VaultStore } from '../src/vault.js';
@@ -64,4 +65,10 @@ export async function sweep(client: Client, clearance: Clearance): Promise<strin
   await call('kb_maintenance', {});
   out.push(await client.readResource({ uri: 'memories://overview' }));
   return JSON.stringify(out);
+}
+/** Connects an MCP client over HTTP, with a bearer when given; the caller closes it. */
+export async function connectHttp(url: string, bearer?: string): Promise<Client> {
+  const client = new Client({ name: 'levels-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), bearer ? { requestInit: { headers: { Authorization: `Bearer ${bearer}` } } } : undefined));
+  return client;
 }

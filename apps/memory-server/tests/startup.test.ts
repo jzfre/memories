@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtemp, mkdir, readFile, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -110,3 +110,20 @@ it.each(['invalid token', 'overlapping paths'])('rejects %s before listening or 
   expect(running.stderr()).not.toContain('Memories listening on');
   for (const entry of entries) await expect(access(join(entry.state, 'maintenance.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 }, 10_000);
+
+it('prints level counts and unreadable labels from the maintenance command and rejects a bad clearance', async () => {
+  const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
+  const vault = (await fixture()).entries[0]!;
+  await writeFile(join(vault.path, 'Typo.md'), '---\nsensitivity: confidental\n---\n# Typo');
+  await writeFile(join(vault.path, 'Conf.md'), '---\nsensitivity: confidential\n---\n# Conf');
+  const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--import', 'tsx', main, ...args],
+    { env: { ...process.env, MEMORIES_CONFIG: '', MEMORIES_VAULT: vault.path, MEMORIES_STATE: vault.state, ...env }, encoding: 'utf8', timeout: 10_000 });
+  expect(JSON.parse(run(['--maintenance']).stdout)).toMatchObject({ clearance: 'internal', noteCount: 1,
+    levels: { public: 0, internal: 1, confidential: 1, secret: 1 }, unreadableLabels: ['Typo.md'] });
+  expect(JSON.parse(run(['--maintenance'], { MEMORIES_CLEARANCE: 'confidential' }).stdout).noteCount).toBe(2);
+  for (const mode of ['--maintenance', '--stdio']) {
+    const bad = run([mode], { MEMORIES_CLEARANCE: 'secret' });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('Invalid clearance');
+  }
+}, 30_000);
