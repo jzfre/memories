@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'no
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { markdownLinks, markdownTitle } from './markdown.js';
-import { levelOf, readFrontmatter, type Level } from './sensitivity.js';
+import { allows, levelOf, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
 
 export type Note = {
   path: string;
@@ -254,7 +254,7 @@ export class VaultStore {
     throw new VaultError('VAULT_BUSY', 'Another process owns the vault write lock. Retry after it finishes; an ownerless lock requires operator inspection.');
   }
 
-  async list(): Promise<Note[]> {
+  async list(clearance?: Clearance): Promise<Note[]> {
     const { vault } = await this.ready();
     const notes: Note[] = [];
     const walk = async (prefix: string): Promise<void> => {
@@ -266,7 +266,10 @@ export class VaultStore {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) await walk(path);
         else if (entry.isFile() && /\.md$/i.test(entry.name)) {
-          try { notes.push(await this.read(path)); }
+          try {
+            const note = await this.read(path);
+            if (clearance === undefined || allows(clearance, note.sensitivity)) notes.push(note);
+          }
           catch (error) { if (!hasCode(error, 'NOT_FOUND')) throw error; }
         }
       }
@@ -275,19 +278,21 @@ export class VaultStore {
     return notes;
   }
 
-  async read(input: string): Promise<Note> {
+  async read(input: string, clearance?: Clearance): Promise<Note> {
     const path = notePath(input);
     const { vault } = await this.ready();
     const file = await checkedPath(vault, path);
     const { content, modifiedAt } = await readBounded(file, MAX_NOTE_BYTES);
-    return noteFrom(path, content, modifiedAt);
+    const note = noteFrom(path, content, modifiedAt);
+    if (clearance !== undefined && !allows(clearance, note.sensitivity)) throw new VaultError('NOT_FOUND', 'The note or version does not exist.');
+    return note;
   }
 
-  async search(query: string, limit = 20): Promise<SearchHit[]> {
+  async search(query: string, limit = 20, clearance?: Clearance): Promise<SearchHit[]> {
     const terms = [...new Set(fold(query).match(/[\p{L}\p{N}]+/gu) ?? [])];
     if (!terms.length || !Number.isFinite(limit) || limit < 1) return [];
     const hits: SearchHit[] = [];
-    for (const note of await this.list()) {
+    for (const note of await this.list(clearance)) {
       const fields: [string, number][] = [[fold(note.title), 10], [fold(note.aliases.join(' ')), 8],
         [fold(note.path), 6], [fold(note.tags.join(' ')), 4], [fold(note.content), 1]];
       if (!terms.every(term => fields.some(([text]) => text.includes(term)))) continue;
