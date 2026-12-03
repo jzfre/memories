@@ -41,8 +41,8 @@ export async function startHttp(options: HttpOptions) {
       const target = new URL(req.url ?? '/', 'http://localhost');
       // Private credentials exist only on the private listener, and only as a bearer header.
       const candidates = listener === 'main' ? pairs.filter(p => !p.credential.private) : pairs;
-      // A capability-style path carries no authority on the private listener, even beside a valid bearer.
-      const capabilityLike = listener === 'private' && pairs.some(p => equal(target.pathname, `/${p.credential.token}/mcp`));
+      // Decided by path shape, never by comparing with a token. A capability-style path carries no authority on the private listener, even beside a valid bearer.
+      const capabilityLike = listener === 'private' && /^\/[^/]+\/mcp$/.test(target.pathname);
       const bearer = capabilityLike ? undefined : candidates.find(p => equal(req.headers.authorization ?? '', `Bearer ${p.credential.token}`));
       const capability = listener === 'main' && options.capabilityUrl ? candidates.find(p => equal(target.pathname, `/${p.credential.token}/mcp`)) : undefined;
       // A credential selects exactly one vault. Never resolve scope from tool arguments.
