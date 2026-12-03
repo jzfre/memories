@@ -3,7 +3,8 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { checkedPath, readBounded, VaultError, VaultStore } from './vault.js';
-import { analyzeNotes, renderOverview } from './maintenance.js';
+import { analyzeNotes, renderOverview, type MaintenanceReport } from './maintenance.js';
+import { allows, classify, CLEARANCES, LEVELS, type Clearance, type Level } from './sensitivity.js';
 
 const reportSchema = z.object({
   hashes: z.record(z.string(), z.string()),
@@ -13,36 +14,53 @@ const reportSchema = z.object({
   brokenLinks: z.array(z.object({ source: z.string(), target: z.string() })),
   ambiguousLinks: z.array(z.object({ source: z.string(), target: z.string(), candidates: z.array(z.string()) })),
   orphans: z.array(z.string()),
+  clearance: z.enum(CLEARANCES).optional(),
   checkedAt: z.string(),
   noteCount: z.number().int().nonnegative(),
 }).passthrough();
+export type Report = MaintenanceReport & { clearance: Clearance; checkedAt: string; noteCount: number };
+export type LevelReport = { levels: Record<Level, number>; unreadableLabels: string[] };
+export interface MaintenanceView { refresh(): Promise<Report>; status(): Promise<Report>; overview(): Promise<string> }
+const reportName = (clearance: Clearance) => clearance === 'internal' ? 'maintenance.json' : `maintenance.${clearance}.json`;
 // Runtime reports contain metadata for the whole vault, rather than a single note.
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
 
 export class Maintenance {
-  private pending?: Promise<Awaited<ReturnType<Maintenance['run']>>>;
+  private pending?: Promise<Record<Clearance, Report>>;
   constructor(readonly store: VaultStore, readonly stateDir: string) {
     if (resolve(stateDir) !== store.stateDir) {
       throw new VaultError('INVALID_STATE_DIR', 'Maintenance and history must use the same private state directory.');
     }
   }
 
-  refresh() {
+  /** One scan computes and saves the report of every clearance; returns the requested one. */
+  async refresh(clearance: Clearance = 'internal'): Promise<Report> {
     if (!this.pending) this.pending = this.run().finally(() => { this.pending = undefined; });
-    return this.pending;
+    return (await this.pending)[clearance];
   }
 
-  private async readReport() {
+  view(clearance: Clearance): MaintenanceView {
+    return {
+      refresh: () => this.refresh(clearance),
+      status: () => this.status(clearance),
+      overview: () => this.overview(clearance),
+    };
+  }
+
+  // A saved report that does not name its own clearance (an older version) counts as absent.
+  private async readReport(clearance: Clearance): Promise<Report | undefined> {
     const state = await this.store.runtimeDirectory();
-    const target = await checkedPath(state, 'maintenance.json');
+    const target = await checkedPath(state, reportName(clearance));
     let content: string;
     try { content = (await readBounded(target, MAX_STATE_BYTES)).content; }
     catch (error) {
       if (error instanceof VaultError && error.code === 'NOT_FOUND') return undefined;
       throw error;
     }
-    try { return reportSchema.parse(JSON.parse(content.replace(/^\uFEFF/, ''))); }
+    let report;
+    try { report = reportSchema.parse(JSON.parse(content.replace(/^\uFEFF/, ''))); }
     catch { throw new Error('Cannot read maintenance state'); }
+    return report.clearance === clearance ? report as Report : undefined;
   }
 
   private async save(name: string, content: string) {
@@ -61,35 +79,40 @@ export class Maintenance {
   }
 
   private async run() {
-    const previous = (await this.readReport())?.hashes ?? {};
+    const previous = {} as Record<Clearance, Report | undefined>;
+    for (const clearance of CLEARANCES) previous[clearance] = await this.readReport(clearance);
     const notes = await this.store.list();
-    const report = { ...analyzeNotes(notes, previous), checkedAt: new Date().toISOString(), noteCount: notes.length };
-    // Validate both artifacts before replacing either last-good snapshot.
-    const overview = renderOverview(notes, report);
-    const json = JSON.stringify(report, null, 2);
-    if ([overview, json].some(content => Buffer.byteLength(content, 'utf8') > MAX_STATE_BYTES)) {
+    const checkedAt = new Date().toISOString();
+    const reports = {} as Record<Clearance, Report>;
+    const files: [string, string][] = [];
+    for (const clearance of CLEARANCES) {
+      const visible = notes.filter(note => allows(clearance, note.sensitivity));
+      reports[clearance] = { ...analyzeNotes(visible, previous[clearance]?.hashes ?? {}), clearance, checkedAt, noteCount: visible.length };
+      files.push([reportName(clearance), JSON.stringify(reports[clearance], null, 2)]);
+    }
+    // Validate every report before replacing any last-good snapshot.
+    if (files.some(([, json]) => Buffer.byteLength(json, 'utf8') > MAX_STATE_BYTES)) {
       throw new VaultError('STATE_TOO_LARGE', 'The maintenance report exceeds 64 MiB.');
     }
-    // The derived overview stays outside the synced notes and is exposed through MCP.
-    await this.save('overview.md', overview);
-    await this.save('maintenance.json', json);
-    return report;
+    for (const [name, json] of files) await this.save(name, json);
+    return reports;
   }
 
-  async status() {
-    return (await this.readReport()) ?? this.refresh();
+  async status(clearance: Clearance = 'internal'): Promise<Report> {
+    return (await this.readReport(clearance)) ?? this.refresh(clearance);
   }
 
-  async overview() {
-    await this.status();
-    const state = await this.store.runtimeDirectory();
-    const target = await checkedPath(state, 'overview.md');
-    try { return (await readBounded(target, MAX_STATE_BYTES)).content; }
-    catch (error) {
-      if (!(error instanceof VaultError) || error.code !== 'NOT_FOUND') throw error;
-      // A lost derived overview can be rebuilt without editing any source notes.
-      await this.refresh();
-      return (await readBounded(await checkedPath(state, 'overview.md'), MAX_STATE_BYTES)).content;
-    }
+  // Rendered on demand, so a note raised above a clearance leaves its overview at once.
+  async overview(clearance: Clearance = 'internal') {
+    return renderOverview(await this.store.list(clearance), await this.status(clearance));
+  }
+
+  /** Operator only: never handed to MCP code. */
+  async levels(): Promise<LevelReport> {
+    const notes = await this.store.list();
+    const levels = Object.fromEntries(LEVELS.map(level => [level, 0])) as Record<Level, number>;
+    for (const note of notes) levels[note.sensitivity]++;
+    const unreadableLabels = notes.filter(note => !classify(note.content).readable).map(note => note.path).sort();
+    return { levels, unreadableLabels };
   }
 }
