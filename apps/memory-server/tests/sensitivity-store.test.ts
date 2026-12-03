@@ -1,4 +1,5 @@
-import { readFile, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -184,5 +185,48 @@ describe('history by clearance', () => {
       const error = await internal.restore(path, version).catch(caught => caught);
       expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
     }
+  });
+  const historyDir = (path: string) => join(fx.state, 'history', createHash('sha256').update(path).digest('hex'));
+  const versionFiles = async (path: string) => (await readdir(historyDir(path))).filter(file => file.endsWith('.json')).sort();
+
+  it('closes the walk at a corrupt version behind a hidden version like a missing path', async () => {
+    await save('Corrupt.md', text('internal', 'A'));
+    await save('Corrupt.md', text('internal', 'B'));
+    await save('Corrupt.md', text('confidential', 'C'));
+    await save('Corrupt.md', text('confidential', 'D'));
+    await fx.store.remove('Corrupt.md');
+    const real = await fx.store.history('Corrupt.md');
+    await writeFile(join(historyDir('Corrupt.md'), (await versionFiles('Corrupt.md'))[0]!), '{ not json');
+    const internal = new VaultScope(fx.store, 'internal');
+    const unknown = `1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`;
+    const missing = await internal.restore('NeverExisted.md', unknown).catch(error => error);
+    expect(await internal.history('Corrupt.md')).toEqual([]);
+    for (const version of [...real.map(entry => entry.version), unknown]) {
+      const error = await internal.restore('Corrupt.md', version).catch(caught => caught);
+      expect({ code: error.code, message: error.message }).toEqual({ code: missing.code, message: missing.message });
+    }
+    await expect(fx.store.history('Corrupt.md')).rejects.toMatchObject({ code: 'INVALID_VERSION' });
+  });
+
+  it('lists only the versions newer than a corrupt one behind visible versions', async () => {
+    for (const body of ['A', 'B', 'C', 'D']) await save('Visible.md', text('internal', body));
+    const before = await fx.store.history('Visible.md');
+    expect(before).toHaveLength(3);
+    const oldest = before[2]!;
+    await writeFile(join(historyDir('Visible.md'), `${oldest.version}.json`), '{ not json');
+    const internal = new VaultScope(fx.store, 'internal');
+    expect(await internal.history('Visible.md')).toEqual([before[0], before[1]]);
+    expect((await internal.restore('Visible.md', before[0]!.version)).content).toBe(text('internal', 'C'));
+    const error = await internal.restore('Visible.md', oldest.version).catch(caught => caught);
+    expect(error).toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('returns no history when a stray json file with an invalid name sits in the history directory', async () => {
+    await save('Stray.md', text('internal', 'A'));
+    await save('Stray.md', text('internal', 'B'));
+    const internal = new VaultScope(fx.store, 'internal');
+    expect(await internal.history('Stray.md')).toHaveLength(1);
+    await writeFile(join(historyDir('Stray.md'), 'stray.json'), '{}');
+    expect(await internal.history('Stray.md')).toEqual([]);
   });
 });

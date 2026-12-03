@@ -424,15 +424,32 @@ export class VaultStore {
   }
 
   // Saved versions hold full content, so a connection sees them only back to the newest one above its clearance.
-  private async visibleVersions(path: string, clearance: Clearance): Promise<SavedVersion[]> {
-    // Anything at the path that exists but cannot be read counts as a hidden current note.
-    const current = await this.current(path).catch(() => 'unreadable' as const);
-    if (current === 'unreadable' || (current && !allows(clearance, current.sensitivity))) return [];
+  // Nothing that depends on what is stored may make this fail: any problem closes the walk like a hidden version.
+  private async visibleVersions(path: string, clearance: Clearance, until?: string): Promise<SavedVersion[]> {
     const visible: SavedVersion[] = [];
-    for (const saved of await this.versions(path)) {
-      if (!allows(clearance, classify(saved.content).level)) break;
-      visible.push(saved);
-    }
+    try {
+      // Anything at the path that exists but cannot be read counts as a hidden current note.
+      const current = await this.current(path);
+      if (current && !allows(clearance, current.sensitivity)) return [];
+      let files: string[];
+      try { files = await readdir(await this.historyDirectory(path)); }
+      catch (error) { if (hasCode(error, 'ENOENT')) return []; throw error; }
+      const names: string[] = [];
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        const name = file.slice(0, -5);
+        if (!VERSION_PATTERN.test(name)) return [];
+        names.push(name);
+      }
+      const stamp = (name: string) => Number(name.slice(0, name.indexOf('-')));
+      names.sort((a, b) => stamp(b) - stamp(a) || b.localeCompare(a));
+      for (const name of names) {
+        const saved = await this.loadVersion(path, name);
+        if (saved.createdAt !== stamp(name) || !allows(clearance, classify(saved.content).level)) break;
+        visible.push(saved);
+        if (name === until) break;
+      }
+    } catch { /* An unreadable current note or saved version closes the walk. */ }
     return visible;
   }
 
@@ -447,7 +464,7 @@ export class VaultStore {
     return this.serialized(async () => {
       if (clearance === undefined) return this.writeUnlocked(path, (await this.loadVersion(path, version)).content, expectedHash);
       if (!VERSION_PATTERN.test(version)) throw new VaultError('INVALID_VERSION', 'Invalid history version.');
-      const saved = (await this.visibleVersions(path, clearance)).find(candidate => candidate.version === version);
+      const saved = (await this.visibleVersions(path, clearance, version)).find(candidate => candidate.version === version);
       if (!saved) throw notFound();
       return this.writeUnlocked(path, saved.content, expectedHash, clearance);
     });
