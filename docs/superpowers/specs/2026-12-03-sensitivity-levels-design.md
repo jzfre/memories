@@ -191,7 +191,10 @@ clearance, and the private listener.
   new note with a lower label. Instructions cover this; it is the reason a
   `confidential` credential goes only to trusted local clients.
 - A client that guesses a hidden note's exact path can learn the path is
-  taken, because a write there is refused. It learns nothing else.
+  taken only by trying to create a note there: a write without a hash, or
+  with the empty create-only hash, is refused, where on a free path it would
+  create the note. Every other call, including a write that carries a hash,
+  answers exactly as it does for a path that does not exist.
 - A link in a visible note already shows its target's name, hidden or not.
 - A cleanup agent may still rewrite a link to a hidden note because the
   report calls it broken. Instructions discourage it and history keeps the

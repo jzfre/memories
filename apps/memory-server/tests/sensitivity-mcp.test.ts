@@ -85,3 +85,32 @@ it('stops counting a note the moment its label is raised above the connection', 
   expect(overview).toContain('0 exact duplicate groups');
   expect(overview).not.toContain('Internal.md');
 });
+
+it('answers every non-creating call on a hidden path exactly like the same call on a missing path', async () => {
+  const client = await connect('internal');
+  const hash = 'f'.repeat(64), version = '1-00000000-0000-0000-0000-000000000000';
+  const calls = (path: string) => [
+    { name: 'fetch', arguments: { id: path } },
+    { name: 'kb_history', arguments: { path } },
+    { name: 'kb_edit', arguments: { path, find: 'title', replace: 'x' } },
+    { name: 'kb_edit', arguments: { path, find: 'title', replace: 'x', expected_hash: hash } },
+    { name: 'kb_remove', arguments: { path, expected_hash: hash } },
+    { name: 'kb_restore', arguments: { path, version } },
+    { name: 'kb_restore', arguments: { path, version, expected_hash: hash } },
+    { name: 'kb_write', arguments: { path, content: '# Overwrite', expected_hash: hash } },
+  ];
+  const compare = async (hidden: string, missing: string) => {
+    const expected = calls(missing), actual = calls(hidden);
+    for (let index = 0; index < actual.length; index++) {
+      expect({ hidden, tool: actual[index]!.name, result: await client.callTool(actual[index]!) })
+        .toEqual({ hidden, tool: expected[index]!.name, result: await client.callTool(expected[index]!) });
+    }
+  };
+  for (const hidden of ['Area/Confidential.md', 'Area/Secret.md', 'Typo.md', 'Broken.md']) await compare(hidden, 'Area/Missing.md');
+  for (const hidden of ['Area/Secret.md/x.md', 'Area/Confidential.md/x.md', 'Public.md/x.md']) await compare(hidden, 'Area/Missing.md/x.md');
+  const secret = await fx.store.read('Area/Secret.md');
+  expect(await client.callTool({ name: 'kb_write', arguments: { path: secret.path, content: '# Overwrite', expected_hash: secret.hash } }))
+    .toEqual(await client.callTool({ name: 'kb_write', arguments: { path: 'Area/Missing.md', content: '# Overwrite', expected_hash: secret.hash } }));
+  for (const [path, content] of Object.entries(NOTES)) expect((await fx.store.read(path)).content).toBe(content);
+  for (const path of ['Area/Missing.md', 'Area/Missing.md/x.md']) await expect(fx.store.read(path)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { VaultScope } from '../src/scope.js';
 import { CLEARANCES } from '../src/sensitivity.js';
-import { VISIBLE, hiddenStrings, levelsVault, text } from './levels-fixture.js';
+import { NOTES, VISIBLE, hiddenStrings, levelsVault, text } from './levels-fixture.js';
 
 let fx: Awaited<ReturnType<typeof levelsVault>>;
 beforeEach(async () => { fx = await levelsVault(); });
@@ -85,8 +85,13 @@ describe('writing by clearance', () => {
   it('refuses every write and removal on a hidden path without touching it', async () => {
     const internal = new VaultScope(fx.store, 'internal');
     const secret = await fx.store.read('Area/Secret.md');
-    for (const hash of [undefined, '', secret.hash, 'f'.repeat(64)])
-      await expect(internal.write('Area/Secret.md', '# Overwrite', hash)).rejects.toMatchObject({ code: 'UNAVAILABLE_PATH' });
+    await expect(internal.write('Area/Secret.md', '# Overwrite')).rejects.toMatchObject({ code: 'UNAVAILABLE_PATH' });
+    const stale = await internal.write('Missing.md', '# New', 'f'.repeat(64)).catch(error => error);
+    expect(stale.code).toBe('STALE_WRITE');
+    for (const hash of ['', secret.hash, 'f'.repeat(64)]) {
+      const error = await internal.write('Area/Secret.md', '# Overwrite', hash).catch(caught => caught);
+      expect({ hash, code: error.code, message: error.message }).toEqual({ hash, code: stale.code, message: stale.message });
+    }
     const missing = await internal.remove('Missing.md', 'f'.repeat(64)).catch(error => error);
     const hidden = await internal.remove('Area/Secret.md', secret.hash).catch(error => error);
     expect({ code: hidden.code, message: hidden.message }).toEqual({ code: missing.code, message: missing.message });
@@ -99,10 +104,26 @@ describe('writing by clearance', () => {
     const before = await internal.read('Internal.md');
     const raised = text('confidential', '# Internal title\nRaised in Obsidian');
     await writeFile(join(fx.vault, 'Internal.md'), raised);
-    await expect(internal.write('Internal.md', text('internal', '# Stale'), before.hash)).rejects.toMatchObject({ code: 'UNAVAILABLE_PATH' });
+    const gone = await internal.write('Missing.md', text('internal', '# Stale'), before.hash).catch(error => error);
+    const stale = await internal.write('Internal.md', text('internal', '# Stale'), before.hash).catch(error => error);
+    expect({ code: stale.code, message: stale.message }).toEqual({ code: gone.code, message: gone.message });
+    expect(stale.code).toBe('STALE_WRITE');
     await expect(internal.remove('Internal.md', before.hash)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(await readFile(join(fx.vault, 'Internal.md'), 'utf8')).toBe(raised);
     expect(await fx.store.history('Internal.md')).toEqual([]);
+  });
+
+  it('answers a write onto something unclassifiable like a write onto a hidden note', async () => {
+    const internal = new VaultScope(fx.store, 'internal');
+    await symlink(join(fx.vault, 'Public.md'), join(fx.vault, 'Link.md'));
+    const stale = await internal.write('Missing.md', '# New', 'f'.repeat(64)).catch(error => error);
+    for (const path of ['Link.md', 'Area/Secret.md/x.md', 'Public.md/x.md']) {
+      const error = await internal.write(path, '# New', 'f'.repeat(64)).catch(caught => caught);
+      expect({ path, code: error.code, message: error.message }).toEqual({ path, code: stale.code, message: stale.message });
+      await expect(internal.write(path, '# New')).rejects.toMatchObject({ code: 'UNAVAILABLE_PATH' });
+    }
+    await expect(fx.store.write('Link.md', '# New')).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
+    expect(await readFile(join(fx.vault, 'Public.md'), 'utf8')).toBe(NOTES['Public.md']);
   });
 
   it('keeps a stale hash a conflict on a visible note and removes visible notes as before', async () => {

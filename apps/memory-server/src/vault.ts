@@ -325,17 +325,30 @@ export class VaultStore {
     catch (error) { if (hasCode(error, 'NOT_FOUND')) return undefined; throw error; }
   }
 
+  private staleWrite(): VaultError {
+    return new VaultError('STALE_WRITE', 'The note changed since it was read. Read it again before writing.');
+  }
+
   private checkExpected(current: Note | undefined, expectedHash?: string): void {
-    if (expectedHash !== undefined && (current?.hash ?? '') !== expectedHash) {
-      throw new VaultError('STALE_WRITE', 'The note changed since it was read. Read it again before writing.');
-    }
+    if (expectedHash !== undefined && (current?.hash ?? '') !== expectedHash) throw this.staleWrite();
   }
 
   private async writeUnlocked(path: string, content: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
     if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) throw new VaultError('NOTE_TOO_LARGE', 'The note exceeds 2 MiB.');
-    const old = await this.current(path);
-    // A hidden note is refused before the hash is compared, so a stale hash cannot reveal it.
-    if (clearance !== undefined && old && !allows(clearance, old.sensitivity)) throw new VaultError('UNAVAILABLE_PATH', 'The operation could not be completed.');
+    let old: Note | undefined;
+    let hidden = false;
+    try { old = await this.current(path); }
+    catch (error) {
+      if (clearance === undefined) throw error;
+      hidden = true; // exists but cannot be read and classified
+    }
+    if (clearance !== undefined && old && !allows(clearance, old.sensitivity)) hidden = true;
+    if (hidden) {
+      // A hash-carrying write answers like a hash mismatch on a missing path, so it reveals nothing.
+      // A blind overwrite cannot look like a missing path (that would create the note), so it is refused.
+      if (expectedHash !== undefined) throw this.staleWrite();
+      throw new VaultError('UNAVAILABLE_PATH', 'The operation could not be completed.');
+    }
     this.checkExpected(old, expectedHash);
     if (clearance !== undefined) {
       const next = classify(content).level;
