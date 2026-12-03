@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'no
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { markdownLinks, markdownTitle } from './markdown.js';
-import { allows, levelOf, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
+import { allows, below, classify, levelOf, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
 
 export type Note = {
   path: string;
@@ -314,10 +314,10 @@ export class VaultStore {
     return hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, Math.min(100, Math.floor(limit)));
   }
 
-  async write(input: string, content: string, expectedHash?: string): Promise<Note> {
+  async write(input: string, content: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
     const path = notePath(input);
     if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) throw new VaultError('NOTE_TOO_LARGE', 'The note exceeds 2 MiB.');
-    return this.serialized(() => this.writeUnlocked(path, content, expectedHash));
+    return this.serialized(() => this.writeUnlocked(path, content, expectedHash, clearance));
   }
 
   private async current(path: string): Promise<Note | undefined> {
@@ -331,10 +331,18 @@ export class VaultStore {
     }
   }
 
-  private async writeUnlocked(path: string, content: string, expectedHash?: string): Promise<Note> {
+  private async writeUnlocked(path: string, content: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
     if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) throw new VaultError('NOTE_TOO_LARGE', 'The note exceeds 2 MiB.');
     const old = await this.current(path);
+    // A hidden note is refused before the hash is compared, so a stale hash cannot reveal it.
+    if (clearance !== undefined && old && !allows(clearance, old.sensitivity)) throw new VaultError('UNAVAILABLE_PATH', 'The operation could not be completed.');
     this.checkExpected(old, expectedHash);
+    if (clearance !== undefined) {
+      const next = classify(content).level;
+      if (!allows(clearance, next) || (old && below(next, old.sensitivity))) {
+        throw new VaultError('SENSITIVITY_REFUSED', 'The sensitivity label cannot be lowered, set above this connection’s clearance, or left unreadable.');
+      }
+    }
     const { vault } = await this.ready();
     const file = await checkedPath(vault, path, true);
     if (old) await this.backup(old);
@@ -353,10 +361,10 @@ export class VaultStore {
     return this.read(path);
   }
 
-  async remove(input: string, expectedHash?: string): Promise<void> {
+  async remove(input: string, expectedHash?: string, clearance?: Clearance): Promise<void> {
     const path = notePath(input);
     return this.serialized(async () => {
-      const old = await this.read(path);
+      const old = await this.read(path, clearance);
       this.checkExpected(old, expectedHash);
       await this.backup(old);
       const { vault } = await this.ready();

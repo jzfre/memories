@@ -7,5 +7,7 @@ export class VaultScope {
 
   list(): Promise<Note[]> { return this.store.list(this.clearance); }
   read(path: string): Promise<Note> { return this.store.read(path, this.clearance); }
+  write(path: string, content: string, expectedHash?: string): Promise<Note> { return this.store.write(path, content, expectedHash, this.clearance); }
+  remove(path: string, expectedHash?: string): Promise<void> { return this.store.remove(path, expectedHash, this.clearance); }
   search(query: string, limit?: number): Promise<SearchHit[]> { return this.store.search(query, limit, this.clearance); }
 }
