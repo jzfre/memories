@@ -15,6 +15,7 @@ function note(path: string, values: Partial<Note> = {}): Note {
     tags: [],
     aliases: [],
     links: [],
+    sensitivity: "internal",
     ...values,
   };
 }

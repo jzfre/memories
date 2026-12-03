@@ -24,6 +24,13 @@ beforeEach(async () => {
 afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 
 describe('live Markdown access', () => {
+  it('reports each note’s sensitivity and still reads an unreadable label for the operator', async () => {
+    await writeFile(join(root, 'Conf.md'), '---\nsensitivity: confidential\ntitle: Kept\n---\n# Body');
+    await writeFile(join(root, 'Bad.md'), '---\naliases: [broken\n---\n# Fallback');
+    expect(await store.read('Conf.md')).toMatchObject({ sensitivity: 'confidential', title: 'Kept' });
+    expect(await store.read('Bad.md')).toMatchObject({ sensitivity: 'secret', title: 'Fallback' });
+  });
+
   it('preserves a UTF-8 BOM in hashes and remove/restore while still reading metadata', async () => {
     const content = '\uFEFF---\r\ntitle: Original title\r\ntags: [reference]\r\n---\r\n# Body title\r\nText [[Related]].\r\n';
     const original = Buffer.from(content, 'utf8');

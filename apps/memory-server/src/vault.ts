@@ -3,8 +3,8 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parse as parseYaml } from 'yaml';
 import { markdownLinks, markdownTitle } from './markdown.js';
+import { levelOf, readFrontmatter, type Level } from './sensitivity.js';
 
 export type Note = {
   path: string;
@@ -15,6 +15,7 @@ export type Note = {
   tags: string[];
   aliases: string[];
   links: string[];
+  sensitivity: Level;
 };
 export type SearchHit = Omit<Note, 'content'> & { snippet: string; score: number };
 export type HistoryEntry = { version: string; hash: string; createdAt: number };
@@ -130,17 +131,8 @@ function strings(value: unknown): string[] {
 }
 
 function noteFrom(path: string, content: string, modifiedAt: number): Note {
-  let data: Record<string, unknown> = {};
-  // Ignore a BOM only while extracting metadata, never in returned/saved content.
-  const markdown = content.startsWith('\uFEFF') ? content.slice(1) : content;
-  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
-  if (header) {
-    try {
-      const parsed: unknown = parseYaml(header[1]!, { maxAliasCount: 50 });
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
-    } catch { /* Keep malformed frontmatter readable and preserve its exact bytes on writes. */ }
-  }
-  const body = header ? markdown.slice(header[0].length) : markdown;
+  const frontmatter = readFrontmatter(content);
+  const { data, body } = frontmatter;
   const title = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim() : markdownTitle(body) ?? basename(path, '.md');
   const links = new Set<string>();
@@ -153,7 +145,8 @@ function noteFrom(path: string, content: string, modifiedAt: number): Note {
   };
   for (const target of markdownLinks(body)) addLink(target);
   return { path, title, content, hash: hash(content), modifiedAt,
-    tags: strings(data.tags ?? data.tag), aliases: strings(data.aliases ?? data.alias), links: [...links] };
+    tags: strings(data.tags ?? data.tag), aliases: strings(data.aliases ?? data.alias), links: [...links],
+    sensitivity: levelOf(frontmatter).level };
 }
 
 export class VaultStore {
