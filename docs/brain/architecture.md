@@ -21,12 +21,23 @@ physical roots/state, duplicate IDs/tokens, and conflicting URL/header credentia
 Local stdio and maintenance use `MEMORIES_VAULT_ID`, defaulting to `personal`;
 an unknown explicit ID fails instead of falling back.
 
-Credentials currently grant all tools over their selected vault. A note's
-`sensitivity` property is descriptive and does not restrict reads, writes,
-history, search snippets or maintenance reports. Agent-specific access within a
-vault needs a server-enforced policy and distinct credentials; see the
-[note and authorization design](../note-model.md). Client instructions alone
-cannot enforce it.
+## Sensitivity and clearance
+
+A note's `sensitivity` is `public`, `internal`, `confidential` or `secret`; no
+label means `internal` and an unreadable label means `secret`. Each credential
+in the private registry carries a clearance (`public`, `internal` or
+`confidential`; legacy `token` means `internal`). Stdio and the maintenance
+command read `MEMORIES_CLEARANCE`. A note above the clearance is hidden and
+answers like a missing path.
+
+Enforcement lives in `VaultStore` behind `VaultScope`: `src/http.ts` builds the
+MCP server bound to the credential's clearance, and handlers have no unscoped
+path. Labels never go down through MCP. Maintenance keeps one report per
+clearance and renders the overview at read time. Source paths:
+`src/sensitivity.ts` (levels and classification), `src/scope.ts` (the bound
+store), `src/config.ts` (registry and credentials), `src/state.ts` (reports,
+overview, level counts). See the [operating guide](../filesystem-memories.md#sensitivity-levels)
+and the [note model](../note-model.md).
 
 ## Note changes and recovery
 

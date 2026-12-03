@@ -69,6 +69,25 @@ Keep the existing credential during ordinary upgrades. This example enables capa
 
 The application binds `127.0.0.1:3333`. The system service runs with no capabilities and a read-only filesystem except the configured vault, private state and temporary directory. If paths change, update both the environment file and `ReadWritePaths` in the unit. All local MCP writers must share the same state directory.
 
+### Sensitivity levels
+
+Each note's `sensitivity` frontmatter decides which connections see it, and each credential carries a clearance. See [sensitivity levels](../docs/filesystem-memories.md#sensitivity-levels) for the rules. Notes with no label count as `internal`. A label the server cannot read counts as `secret` and is hidden from every connection, so those notes cannot be fixed through MCP.
+
+Before deploying this version to a vault that holds notes:
+
+1. Run `pnpm maintenance` from the repository root against the real vault, with the same environment as the service (`MEMORIES_CONFIG` or the legacy variables). Set `MEMORIES_VAULT_ID` to check each vault in turn.
+2. Read `levels` for the note count per level and `unreadableLabels` for the paths whose label cannot be read.
+3. Fix every path in `unreadableLabels` in Obsidian. Close any opening `---` line, fix invalid YAML, and use exactly one `sensitivity` key with one of the four words.
+4. Run the command again until `unreadableLabels` is empty, then deploy.
+
+The command prints this list to the terminal. It never goes through MCP.
+
+`MEMORIES_CLEARANCE` sets the clearance for local stdio and the maintenance command (`public`, `internal` or `confidential`; default `internal`). An invalid value fails startup. The HTTP service ignores it and takes each clearance from the credential. Add a `credentials` array to a registry entry as in `deploy/vaults.example.json`; the existing `token` keeps working as `internal`. Give a `confidential` credential only to clients whose model runs on the owner's machines.
+
+Reports are stored per clearance in the state directory: `maintenance.json` (`internal`), `maintenance.public.json` and `maintenance.confidential.json`. The overview is rendered when read. A leftover `overview.md` in the state directory is unused and can be deleted.
+
+Owners who want `secret` notes off the server entirely have two options. Use an encryption plugin that stores a note as a non-Markdown file, since the server only serves `.md`. Or keep them in a folder that the server's Sync excludes. Both cost search and backlinks on that device.
+
 ## Enable services
 
 ```sh

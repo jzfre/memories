@@ -171,6 +171,56 @@ discovered tool names and their current schemas.
 
 Instructions guide the current agent; they do not activate unrelated chats, grant access to chat histories, or schedule an AI to work in the background.
 
+## Sensitivity and clearance
+
+Each credential has a clearance (`public`, `internal` or `confidential`) that
+decides which notes the connection can see; see the
+[levels](filesystem-memories.md#sensitivity-levels). Choose the credential by
+where the model runs, not by where the harness runs. A local harness that calls
+a hosted model is hosted and gets an `internal` (or lower) credential. Only a
+client whose model runs on the owner's machines gets a `confidential`
+credential. The server cannot tell the difference, so this is the owner's rule.
+
+Put this in a project's agent instructions:
+
+```markdown
+### Memories sensitivity
+- Every note returned by Memories reports its `sensitivity`.
+- `public`: may be quoted anywhere.
+- `internal`: use it for the owner's work; never put it in a public repository, issue, web request or third-party tool.
+- `confidential`: it stays on the owner's machines; never send it to a hosted model or external service.
+- Give a new note the label of its most sensitive source. Never lower a label.
+- Never read the vault, its history or the Memories configuration from the filesystem; use the MCP connection.
+- A link that looks broken may point to a note this connection cannot see. Leave it.
+```
+
+On a machine that holds a copy of the vault, add a deny rule to the harness
+settings. This Claude Code example uses the paths from
+`deploy/vaults.example.json`:
+
+```json
+{ "permissions": { "deny": [
+  "Read(//home/memories/memories-vault/**)",
+  "Read(//home/memories/.local/state/memories/**)",
+  "Read(//home/memories/services/memories/config/**)"
+] } }
+```
+
+- `Read(//absolute/path/**)` is the form for an absolute path: two leading
+  slashes. One leading slash is relative to the settings file, and `~/` is the
+  home directory.
+- A `Read` deny rule also blocks the Edit and Write tools on that path. It
+  applies to Grep and Glob on a best-effort basis.
+- Shell commands are only partly covered. Recognised file commands are blocked,
+  but a script or a recursive search can still read the files. A real boundary
+  needs the harness sandbox or operating-system permissions.
+- To apply to every project on the machine, put the rule in the user settings
+  file `~/.claude/settings.json` or in managed settings.
+
+A deny rule is a second layer. A harness without per-path read denial must not
+run under an account that can read those folders. The first layer is not
+running agents where the vault, history and configuration files are.
+
 ## Tool names and usage
 
 Harnesses may expose names such as `mcp__memories__search` or another prefix. Match the discovered tool to these server names and use the live schema. Do not invent a harness prefix or substitute its general web search tool.

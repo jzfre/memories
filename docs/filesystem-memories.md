@@ -36,10 +36,32 @@ Search is case- and accent-insensitive and requires every supplied keyword to ma
 
 Optional YAML frontmatter supplies title, tags and aliases. Ordinary Markdown without frontmatter works too. Writes preserve the content supplied by the client without imposing a note template.
 
-`kind`, `status` and `sensitivity` may be useful editorial metadata, but the server
-does not validate them or use them to authorize access. See the
+`kind` and `status` are editorial metadata; the server does not validate them. `sensitivity` is enforced; see below. See the
 [proposed note model](note-model.md) for a small template vocabulary and a
 compatible cleanup process. Existing notes and their frontmatter remain readable.
+
+### Sensitivity levels
+
+A note's `sensitivity` frontmatter value decides which connections may see it. Each credential carries a clearance, the highest level it may read.
+
+| Level | Who may read it through MCP | Handling rule for the agent |
+|---|---|---|
+| `public` | Every connection | May be quoted anywhere |
+| `internal` | Hosted and local models | Use it to help the owner; never publish or send it elsewhere |
+| `confidential` | Local models only | Must not leave the owner's machines |
+| `secret` | No connection, ever | Only the owner sees it, in Obsidian |
+
+The server cannot see which model is behind a client, so "local" and "hosted" are properties of the credential. Give a `confidential` credential only to clients whose model runs on the owner's machines. A local harness that calls a hosted model counts as hosted.
+
+The server reads the level this way:
+
+- No frontmatter, empty frontmatter or no `sensitivity` key means `internal`.
+- One of the four words (trimmed, case-insensitive) means that level.
+- Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), YAML that fails to parse or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in different case.
+- A path the server cannot read and classify (too large, not UTF-8, a symlink) is hidden from a connection.
+- Saved history versions are classified by the same rules.
+
+A note above a connection's clearance is hidden. It does not appear in `kb_peek`, `search`, the overview, folder counts, reports or history. `fetch` on it returns exactly what a missing path returns. Every returned note carries its `sensitivity`, and `kb_peek` also returns the connection's `clearance`.
 
 ## Configuration and access
 
@@ -49,6 +71,7 @@ compatible cleanup process. Existing notes and their frontmatter remain readable
 | `MEMORIES_VAULT_ID` | Vault for local stdio or maintenance; unknown IDs fail | `personal` |
 | `MEMORIES_VAULT` | Absolute local vault path for legacy single-vault mode | Required without registry |
 | `MEMORIES_STATE` | Private state directory outside the vault | `~/.local/state/memories` |
+| `MEMORIES_CLEARANCE` | Clearance for local stdio and the maintenance command: `public`, `internal` or `confidential`; any other value fails startup | `internal` |
 | `MEMORIES_TOKEN` | HTTP bearer credential; runtime requires at least 32 bytes, deployment generates 32 random bytes | Required for HTTP |
 | `MEMORIES_PORT` | Loopback HTTP port | `3333` |
 | `MEMORIES_CAPABILITY_URL` | Allow a credential-bearing URL for clients without custom headers | `false` |
@@ -68,6 +91,8 @@ tools and resources use the authenticated vault; request parameters cannot chang
 it. Conflicting URL and bearer credentials are rejected. `kb_peek` reports the
 active `vault`. History, locks and maintenance state are separate for each vault.
 
+A vault entry may also list `credentials`, each with a `token` and a `clearance` of `public`, `internal` or `confidential`. `secret` is not a clearance and fails startup. The `token` field and `MEMORIES_TOKEN` keep working and mean `internal`. All tokens are distinct across the registry. HTTP clearance comes only from the credential; `MEMORIES_CLEARANCE` is not read by the HTTP service. The store is bound to the clearance before any tool runs, so a connection cannot raise its own access.
+
 Legacy environment configuration still serves personal with its existing token.
 Rotating one registry token invalidates only clients using it. Stdio access uses
 the permissions of the local account that starts the process, so it needs no
@@ -79,10 +104,14 @@ including independent connectors and filesystem access.
 
 - Paths are vault-relative and end in `.md`. Hidden paths, traversal, symlinks, non-regular files and notes larger than 2 MiB are rejected.
 - Read the note first and pass its SHA-256 as `expected_hash` when updating. An empty hash means create only. A conflict means fetch again and reconcile the change. `kb_edit` also checks the version it read internally.
+- A label never goes down through MCP, and no connection can write `secret`. `kb_write` is refused when the new content's level is above the clearance or below the current note's level, or when a hidden note holds the path. `kb_edit` follows the same rules for its result, and an edit that breaks the frontmatter is refused because the result would read as `secret`. Only the owner lowers a label, in Obsidian.
+- A hidden note answers like a missing path on every call except an attempt to create a note there: a write without a hash, or with the empty create-only hash, is refused, where on a free path it would create the note. A write that carries a hash gets the same conflict a missing path gives.
+- `kb_history` is empty when the current note is hidden. Otherwise it runs newest to oldest and stops before the first saved version that is above the clearance or cannot be read, so a connection loses the history from before a path was raised above its clearance. `kb_restore` accepts only versions `kb_history` would list; the restored content then follows the `kb_write` rules.
 - Writes use a temporary file and atomic rename. Existing content is saved outside the synced vault before an MCP replacement or restoration.
 - Removal requires the exact last-read hash and saves the note before unlinking it. It removes one Markdown file, leaves its directory and history intact, and propagates through Sync. There is no bulk deletion or permanent purge tool. Use `kb_history` followed by `kb_restore(..., expected_hash: "")` to recreate a removed note without overwriting a newly created one.
 - Restoration accepts an optional hash for compatibility with existing clients. Pass it on every new restore workflow; omitting it can replace a newer note. The current content is preserved in history first.
 - Every MCP writer for a vault on one host must share `MEMORIES_STATE`. Its process-owned lock serializes writes and can recover a dead owner. A live owner is never cleared automatically. An ownerless or unrecognized lock fails after 15 seconds and requires operator inspection.
+- Listing, search and `kb_peek` fail for every connection while the vault holds a Markdown file the server cannot read, for example one over 2 MiB.
 - External editors and Sync do not acquire that lock. Hash checks detect observed intervening changes, but the final compare and rename are not a transaction shared with those applications. Keep conflict copies and recoverable history.
 
 MCP history covers MCP changes, not every edit by another application. Back up the complete vault and private state independently, retain Obsidian version history, and verify restoration. Sync propagates deletions as well as edits. Runtime state contains previous note content and requires the same privacy as the vault.
@@ -90,6 +119,8 @@ MCP history covers MCP changes, not every edit by another application. Back up t
 ## Maintenance
 
 The HTTP process starts its validated listener, then refreshes reports per vault at startup and every 15 minutes by default. A failed scan is reported without stopping healthy vaults; requests that depend on the failing scan still report errors. `pnpm maintenance` or `kb_maintenance` refreshes them on demand. Reports contain changed and deleted paths, exact duplicate groups, broken or ambiguous links, notes without incoming links, and a navigation summary. Each refresh reads the current collection; hashes identify changes between runs.
+
+Reports are kept per clearance: `maintenance.json` for `internal`, `maintenance.public.json` and `maintenance.confidential.json` for the others, each computed as if the vault held only the notes visible at that clearance. A note raised above a clearance shows up there as deleted, and a link to a hidden note is reported as broken, like a link to a name that does not exist. The overview is rendered at read time from the notes visible at that moment, and counts never include a note the connection cannot see, even between two scans. A leftover `overview.md` in the state directory is unused. `pnpm maintenance` also prints `levels` (note counts per level) and `unreadableLabels` (paths whose label could not be read). That output stays on the host and never goes through MCP.
 
 Maintenance does not merge or delete source notes. An unlinked note is not automatically obsolete, and a broken-link report needs context before repair. The connected AI client can use these reports to consolidate related findings and repair links while preserving sources and unique details. No independent model job or scheduled semantic rewriting is configured; the server does not wake ChatGPT.
 

@@ -38,8 +38,19 @@ Within the owner's authorized memory workflow, save durable decisions, verified 
 - Use `kb_maintenance` when relevant cleanup would help. Reports do not merge or delete notes. Repair clear links and consolidate redundant summaries while retaining sources and unique details; flag unresolved contradictions.
 - For an authorized removal, fetch the note and call `kb_remove(path, expected_hash)` with its exact hash. Removal affects one Markdown file, propagates through Sync, and preserves its content in private history. It is not a permanent purge. Do not infer that an unlinked or old note should be removed.
 - Recover MCP edits or removals with `kb_history(path)` (newest first; `version`, `hash`, `createdAt`, no content) and `kb_restore(path, version, expected_hash)`. Fetch an existing note and pass its current hash; use `expected_hash: ""` to recreate a missing note only. Choose the historical version by hash and time. Restore saves existing content to history first. Older calls without a hash still work but can overwrite intervening changes.
-- Follow the authorized vault's current protocol and templates when creating notes. Keep `kind` aligned with the selected template and preserve legacy metadata until a deliberate migration. `sensitivity` is a descriptive label, not an access control enforced by this server.
+- Follow the authorized vault's current protocol and templates when creating notes. Keep `kind` aligned with the selected template and preserve legacy metadata until a deliberate migration. Every note reports its `sensitivity`; see Respect sensitivity.
 
-If MCP is unavailable, use direct files only when the configured canonical local vault is accessible. Do not assume a device-specific path. Read current content, back up outside the vault before replacement, and preserve concurrent changes. If no configured route works, state the limitation.
+## Respect sensitivity
+
+`kb_peek` reports this connection's `clearance`; notes above it do not appear in any tool. Every returned note reports its `sensitivity`.
+
+- `public`: may be quoted anywhere.
+- `internal`: use it to help the owner; never publish it or send it to another service, repository, issue or web request.
+- `confidential`: it stays on the owner's machines; never send it to a hosted model or external service.
+- Give a new note the label of its most sensitive source. Never lower a label; only the owner lowers labels, in Obsidian.
+- A link that looks broken may point to a note this connection cannot see. Leave it.
+- If you are a hosted model and the clearance is above `internal`, stop and report a configuration mismatch.
+
+If MCP is unavailable, report it and stop. Do not read vault files directly: file access bypasses sensitivity labels.
 
 Connecting MCP exposes tools; loading this skill supplies client behavior. Neither grants access to other chat histories nor runs maintenance in unrelated conversations. A scheduled AI maintenance job must be configured separately.
