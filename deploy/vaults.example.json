@@ -7,7 +7,7 @@
       "token": "REPLACE_WITH_EXISTING_PERSONAL_CREDENTIAL",
       "credentials": [
         { "token": "REPLACE_WITH_UNIQUE_RANDOM_INTERNAL_CREDENTIAL", "clearance": "internal" },
-        { "token": "REPLACE_WITH_UNIQUE_RANDOM_CONFIDENTIAL_CREDENTIAL", "clearance": "confidential" }
+        { "token": "REPLACE_WITH_UNIQUE_RANDOM_CONFIDENTIAL_CREDENTIAL", "clearance": "confidential", "private": true }
       ]
     },
     {

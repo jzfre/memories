@@ -6,7 +6,7 @@ import { VaultStore } from './vault.js';
 import { Maintenance } from './state.js';
 import { CLEARANCES, type Clearance } from './sensitivity.js';
 
-export interface Credential { token: string; clearance: Clearance }
+export interface Credential { token: string; clearance: Clearance; private?: boolean }
 export interface VaultBinding { id: string; token: string; credentials?: Credential[]; store: VaultStore; maintenance: Maintenance }
 /** The legacy `token` as an internal credential (when non-empty) followed by `credentials`. */
 export function credentialsOf(vault: VaultBinding): Credential[] {
@@ -14,7 +14,7 @@ export function credentialsOf(vault: VaultBinding): Credential[] {
 }
 const id = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/);
 const absolute = z.string().refine(isAbsolute);
-const credential = z.object({ token: z.string(), clearance: z.enum(CLEARANCES) }).strict();
+const credential = z.object({ token: z.string(), clearance: z.enum(CLEARANCES), private: z.boolean().optional() }).strict();
 const schema = z.object({ vaults: z.array(z.object({ id, path: absolute, state: absolute, token: z.string().optional(), credentials: z.array(credential).optional() }).strict()).min(1) }).strict();
 
 async function canonical(path: string): Promise<string> {

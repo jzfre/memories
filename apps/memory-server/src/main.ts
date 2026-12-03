@@ -20,7 +20,10 @@ async function main() {
   // Node clamps delays above 2^31 - 1 ms to 1 ms, which would cause a scan loop.
   if (!Number.isSafeInteger(interval) || interval < 10 || interval > Math.floor(2_147_483_647 / 1000)) throw new Error('Invalid maintenance interval');
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
-  const running = await startHttp({ vaults, port, capabilityUrl: process.env.MEMORIES_CAPABILITY_URL === 'true' });
+  const rawPrivate = process.env.MEMORIES_PRIVATE_PORT;
+  const privatePort = rawPrivate ? Number(rawPrivate) : undefined;
+  if (privatePort !== undefined && (!Number.isSafeInteger(privatePort) || privatePort < 1 || privatePort > 65535 || privatePort === port)) throw new Error('Invalid private port');
+  const running = await startHttp({ vaults, port, privatePort, capabilityUrl: process.env.MEMORIES_CAPABILITY_URL === 'true' });
   // Derived reports must not prevent an otherwise healthy vault from serving.
   // Keep both startup and periodic failures local to their vault; tool calls still
   // return their errors so clients never mistake a failed scan for fresh results.
@@ -38,6 +41,7 @@ async function main() {
   };
   process.once('SIGTERM', stop); process.once('SIGINT', stop);
   process.stderr.write(`Memories listening on ${running.url}\n`);
+  if (running.privateUrl) process.stderr.write(`Memories private listener on ${running.privateUrl}\n`);
   await refresh();
 }
 main().catch(error => { process.stderr.write(`Memories startup failed: ${error.message}\n`); process.exitCode = 1; });

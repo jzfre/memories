@@ -144,7 +144,8 @@ Known limits:
 - The server cannot stop a connection from copying what it may read into a new
   note with a lower label. Instructions cover this, and it is the reason a
   `confidential` credential goes only to clients whose model runs on the owner's
-  machines.
+  machines. Marking the credential `private` makes the server refuse it on the
+  public route.
 - A client that guesses a hidden note's exact path can learn the path is taken
   only by trying to create a note there: a write without a hash, or with the
   empty create-only hash, is refused, where on a free path it would create the

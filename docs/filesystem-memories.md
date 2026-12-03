@@ -74,6 +74,7 @@ A note above a connection's clearance is hidden. It does not appear in `kb_peek`
 | `MEMORIES_CLEARANCE` | Clearance for local stdio and the maintenance command: `public`, `internal` or `confidential`; any other value fails startup | `internal` |
 | `MEMORIES_TOKEN` | HTTP bearer credential; runtime requires at least 32 bytes, deployment generates 32 random bytes | Required for HTTP |
 | `MEMORIES_PORT` | Loopback HTTP port | `3333` |
+| `MEMORIES_PRIVATE_PORT` | Second loopback port for credentials marked private; never forward it publicly | Unset |
 | `MEMORIES_CAPABILITY_URL` | Allow a credential-bearing URL for clients without custom headers | `false` |
 | `MEMORIES_MAINTENANCE_SECONDS` | HTTP maintenance interval, integer seconds from 10 to 2,147,483 | `900` |
 
@@ -142,3 +143,5 @@ pnpm test:compiled
 ```
 
 Tests use temporary vaults. Before activating or upgrading a deployment, also verify unauthenticated denial, authenticated tool discovery, search/fetch, a temporary-note edit, hash-checked removal, restoration after service restart, and synchronization in both directions. The [deployment guide](../deploy/README.md) covers service configuration and recovery.
+
+A credential may add `"private": true`. The server then accepts it only on a second loopback listener, opened when `MEMORIES_PRIVATE_PORT` is set to a port different from `MEMORIES_PORT`, and only as an `Authorization: Bearer` header. A path containing the token carries no authority there. On the main listener a private token gets the same 401 as an unknown token. Startup fails if any credential is private and `MEMORIES_PRIVATE_PORT` is unset. The public reverse proxy must forward only the main port.

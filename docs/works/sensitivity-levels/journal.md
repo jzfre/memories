@@ -33,7 +33,7 @@ the clearance on the credential. A hidden note must be invisible on every tool.
   Markdown file; this is unchanged.
 - Docs state that a `confidential` credential goes only to clients whose model
   runs on the owner's machines.
-- The local-only listener is not built; no document mentions it.
+- The local-only listener is built: credentials marked `private` authenticate only on a second loopback port, by bearer header.
 - Version is `0.3.0`.
 
 ## Changed

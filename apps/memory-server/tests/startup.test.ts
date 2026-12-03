@@ -37,10 +37,10 @@ async function freePort() {
   return address.port;
 }
 
-async function start(config: string) {
+async function start(config: string, env: Record<string, string> = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
-    env: { ...process.env, MEMORIES_CONFIG: config, MEMORIES_PORT: String(port), MEMORIES_MAINTENANCE_SECONDS: '900' },
+    env: { ...process.env, MEMORIES_CONFIG: config, MEMORIES_PORT: String(port), MEMORIES_MAINTENANCE_SECONDS: '900', ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
@@ -127,3 +127,16 @@ it('prints level counts and unreadable labels from the maintenance command and r
     expect(bad.stderr).toContain('Invalid clearance');
   }
 }, 30_000);
+
+it('starts the private listener from MEMORIES_PRIVATE_PORT and rejects an invalid value', async () => {
+  const { config, entries } = await fixture();
+  const local = 'local-test-credential-with-at-least-32-bytes';
+  await writeFile(config, JSON.stringify({ vaults: [{ ...entries[0], credentials: [{ token: local, clearance: 'confidential', private: true }] }, entries[1]] }));
+  const port = await freePort();
+  const running = await start(config, { MEMORIES_PRIVATE_PORT: String(port) });
+  await waitFor(running.child, () => running.stderr().includes(`Memories private listener on http://127.0.0.1:${port}/mcp`));
+  expect((await call(`http://127.0.0.1:${port}/mcp`, local, 'kb_peek', {})).isError).not.toBe(true);
+  const invalid = await start(config, { MEMORIES_PRIVATE_PORT: 'abc' });
+  expect(await invalid.exited).toBe(1);
+  expect(invalid.stderr()).toContain('Invalid private port');
+}, 15_000);
