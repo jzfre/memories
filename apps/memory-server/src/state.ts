@@ -2,7 +2,7 @@ import { open, rename, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { checkedPath, readBounded, VaultError, VaultStore } from './vault.js';
+import { checkedPath, readBounded, VaultError, VaultStore, type Note } from './vault.js';
 import { analyzeNotes, renderOverview, type MaintenanceReport } from './maintenance.js';
 import { allows, classify, CLEARANCES, LEVELS, type Clearance, type Level } from './sensitivity.js';
 
@@ -20,8 +20,25 @@ const reportSchema = z.object({
 }).passthrough();
 export type Report = MaintenanceReport & { clearance: Clearance; checkedAt: string; noteCount: number };
 export type LevelReport = { levels: Record<Level, number>; unreadableLabels: string[] };
-export interface MaintenanceView { refresh(): Promise<Report>; status(): Promise<Report>; overview(): Promise<string> }
+export interface MaintenanceView { refresh(): Promise<Report>; status(visible?: Note[]): Promise<Report>; overview(): Promise<string> }
 const reportName = (clearance: Clearance) => clearance === 'internal' ? 'maintenance.json' : `maintenance.${clearance}.json`;
+/** The saved report as if only these notes existed; the saved snapshot may predate a label change. */
+function restrict(report: Report, visible: Note[]): Report {
+  const paths = new Set(visible.map(note => note.path));
+  const keep = (list: string[]) => list.filter(path => paths.has(path));
+  const hashes = Object.fromEntries(Object.entries(report.hashes).filter(([path]) => paths.has(path)));
+  return {
+    ...report,
+    hashes,
+    changed: keep(report.changed),
+    orphans: keep(report.orphans),
+    duplicates: report.duplicates.map(keep).filter(group => group.length >= 2),
+    brokenLinks: report.brokenLinks.filter(link => paths.has(link.source)),
+    ambiguousLinks: report.ambiguousLinks.filter(link => paths.has(link.source))
+      .map(link => ({ ...link, candidates: keep(link.candidates) })).filter(link => link.candidates.length >= 2),
+    noteCount: Object.keys(hashes).length,
+  };
+}
 // Runtime reports contain metadata for the whole vault, rather than a single note.
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
 
@@ -42,7 +59,7 @@ export class Maintenance {
   view(clearance: Clearance): MaintenanceView {
     return {
       refresh: () => this.refresh(clearance),
-      status: () => this.status(clearance),
+      status: visible => this.status(clearance, visible),
       overview: () => this.overview(clearance),
     };
   }
@@ -98,13 +115,16 @@ export class Maintenance {
     return reports;
   }
 
-  async status(clearance: Clearance = 'internal'): Promise<Report> {
-    return (await this.readReport(clearance)) ?? this.refresh(clearance);
+  /** With `visible`, the snapshot is restricted in memory to those notes; nothing is saved. */
+  async status(clearance: Clearance = 'internal', visible?: Note[]): Promise<Report> {
+    const report = (await this.readReport(clearance)) ?? await this.refresh(clearance);
+    return visible ? restrict(report, visible) : report;
   }
 
   // Rendered on demand, so a note raised above a clearance leaves its overview at once.
   async overview(clearance: Clearance = 'internal') {
-    return renderOverview(await this.store.list(clearance), await this.status(clearance));
+    const notes = await this.store.list(clearance);
+    return renderOverview(notes, await this.status(clearance, notes));
   }
 
   /** Operator only: never handed to MCP code. */

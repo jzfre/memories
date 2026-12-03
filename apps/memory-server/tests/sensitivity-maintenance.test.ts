@@ -61,3 +61,24 @@ it('binds a view to one clearance', async () => {
   expect((await view.status()).noteCount).toBe(1);
   expect(await view.overview()).toContain('Public.md');
 });
+
+it('drops every entry about a note raised since the last scan from the served report', async () => {
+  await writeFile(join(fx.vault, 'Twin.md'), NOTES['Internal.md']!);
+  await writeFile(join(fx.vault, 'Links.md'), '# Links\n[[Internal title]] [[No such note]]');
+  const saved = await fx.maintenance.refresh('internal');
+  expect(saved.duplicates).toEqual([['Internal.md', 'Twin.md']]);
+  expect(saved.ambiguousLinks).toHaveLength(1);
+  await writeFile(join(fx.vault, 'Internal.md'), text('confidential', '# Internal title\nMARK_INTERNAL'));
+  const visible = await fx.store.list('internal');
+  const served = await fx.maintenance.view('internal').status(visible);
+  expect(served).toMatchObject({ clearance: 'internal', checkedAt: saved.checkedAt, noteCount: 4, duplicates: [], ambiguousLinks: [],
+    brokenLinks: [{ source: 'Links.md', target: 'No such note' }] });
+  expect(Object.keys(served.hashes)).toEqual(['Links.md', 'Public.md', 'Twin.md', 'Unlabeled.md']);
+  expect(served.changed).toEqual(['Links.md', 'Public.md', 'Twin.md', 'Unlabeled.md']);
+  expect(JSON.stringify(served)).not.toContain('Internal.md');
+  const overview = await fx.maintenance.overview('internal');
+  expect(overview).toContain('4 notes; 4 changed; 0 deleted since the previous scan.');
+  expect(overview).toContain('0 exact duplicate groups; 1 broken links; 0 ambiguous links;');
+  expect(overview).not.toContain('Internal.md');
+  expect((await fx.maintenance.status('internal')).noteCount).toBe(5);
+});
