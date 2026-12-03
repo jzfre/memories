@@ -94,11 +94,13 @@ export async function checkedPath(base: string, path: string, createParents = fa
   return current;
 }
 
+const notFound = () => new VaultError('NOT_FOUND', 'The note or version does not exist.');
+
 export async function readBounded(path: string, limit: number): Promise<{ content: string; modifiedAt: number }> {
   let handle;
   try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
-    if (hasCode(error, 'ENOENT')) throw new VaultError('NOT_FOUND', 'The note or version does not exist.');
+    if (hasCode(error, 'ENOENT')) throw notFound();
     if (hasCode(error, 'ELOOP')) throw new VaultError('UNSAFE_PATH', 'Symlinks are not accessible.');
     throw error;
   }
@@ -281,11 +283,17 @@ export class VaultStore {
   async read(input: string, clearance?: Clearance): Promise<Note> {
     const path = notePath(input);
     const { vault } = await this.ready();
+    if (clearance === undefined) return this.readNote(vault, path);
+    // A scoped read answers one way for everything that is missing, unreadable or above the clearance.
+    const note = await this.readNote(vault, path).catch(() => undefined);
+    if (!note || !allows(clearance, note.sensitivity)) throw notFound();
+    return note;
+  }
+
+  private async readNote(vault: string, path: string): Promise<Note> {
     const file = await checkedPath(vault, path);
     const { content, modifiedAt } = await readBounded(file, MAX_NOTE_BYTES);
-    const note = noteFrom(path, content, modifiedAt);
-    if (clearance !== undefined && !allows(clearance, note.sensitivity)) throw new VaultError('NOT_FOUND', 'The note or version does not exist.');
-    return note;
+    return noteFrom(path, content, modifiedAt);
   }
 
   async search(query: string, limit = 20, clearance?: Clearance): Promise<SearchHit[]> {
