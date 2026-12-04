@@ -54,8 +54,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 - From the Copilot reviews that day: every read inside a write or removal is a
   recorded look; a write answers with what it wrote; a failed scan keeps what
   it saw; history walks keep no content and look once; a look reads the
-  recorded removal before the note; a create's closure is its own mark; a bare
-  YAML null is no mapping.
+  recorded removal before the note; a create's closure is its own mark; only a
+  plain YAML mapping is read.
 - Kept after that review: a call for one path answers not found on a host
   fault too, so hidden and unreadable notes cannot be told apart.
 - Version is `0.3.0`.
@@ -71,7 +71,7 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  14 test files, 309 tests passed; compiled stdio and HTTP smoke passed.
+  14 test files, 318 tests passed; compiled stdio and HTTP smoke passed.
 - Each of the 64 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.

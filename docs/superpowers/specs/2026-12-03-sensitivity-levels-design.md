@@ -97,9 +97,11 @@ the rest of this document.
 - `sensitivity` is one of the four words (trimmed, case-insensitive): that level.
 - Anything the server cannot read with certainty counts as `secret`: an
   opening `---` without a closing one, YAML that fails to parse or is not a
-  mapping (a bare `null` or `~` is a value, not an empty block), a value that
-  is not one of the four words (typo, empty, list, number), or more than one
-  key spelling `sensitivity` in different case.
+  plain mapping (a bare `null` or `~` is a value, not an empty block; a
+  collection tagged `!!omap` or `!!set` is not a plain mapping), a merge key
+  (`<<`) or a key that is itself a list or mapping, a value that is not one
+  of the four words (typo, empty, list, number), or more than one key
+  spelling `sensitivity` in different case.
 - Lines end at a line feed, a carriage return or both, as they do in
   Obsidian, so a label Obsidian shows is the label the server reads.
 - The same function classifies current files and saved history versions.

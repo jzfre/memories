@@ -53,6 +53,16 @@ it.each([
   ['---\nsensitivity: !custom public\n---\n', 'secret', false],
   ['---\n"sensitivity ": secret\n---\n', 'secret', true],
   ['---\n"sensitivity ": public\nsensitivity: public\n---\n', 'secret', false],
+  // Only a plain mapping with plain keys is read. Anything else may show another reader a label not found here.
+  ['---\n!!omap\n- sensitivity: secret\n---\n', 'secret', false],
+  ['---\n!!omap\n- sensitivity: public\n---\n', 'secret', false],
+  ['---\n!!set\n? sensitivity\n---\n', 'secret', false],
+  ['---\n!!binary aGVsbG8=\n---\n', 'secret', false],
+  ['---\n!!timestamp 2026-01-01\n---\n', 'secret', false],
+  ['---\n<<: {sensitivity: secret}\n---\n', 'secret', false],
+  ['---\n? [sensitivity]\n: secret\n---\n', 'secret', false],
+  ['---\n!!map\nsensitivity: confidential\n---\n', 'confidential', true],
+  ['---\n? sensitivity\n: confidential\n---\n', 'confidential', true],
 ])('classifies %j as %s', (content, level, readable) => {
   expect(classify(content)).toEqual({ level, readable });
 });

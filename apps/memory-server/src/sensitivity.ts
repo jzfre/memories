@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml';
+import { isMap, isScalar, parseDocument } from 'yaml';
 
 export const LEVELS = ['public', 'internal', 'confidential', 'secret'] as const;
 export type Level = (typeof LEVELS)[number];
@@ -64,9 +64,13 @@ export function readFrontmatter(content: string): Frontmatter {
     const document = parseDocument(lines.slice(1, close).join('\n'), { logLevel: 'error' });
     if (document.errors.length || document.warnings.length) return { data: {}, body, readable: false };
     // A block with nothing in it but blank lines and comments is empty. An explicit null is a value, and not a mapping.
-    if (document.contents === null) return { data: {}, body, readable: true };
+    const top = document.contents;
+    if (top === null) return { data: {}, body, readable: true };
+    // Only a plain mapping with plain keys is read. A tagged collection (`!!omap`, `!!set`), a merge key or a key
+    // that is itself a collection may show another YAML reader a label that is not found here.
+    if (!isMap(top) || !top.items.every(pair => isScalar(pair.key) && pair.key.value !== '<<')) return { data: {}, body, readable: false };
     const parsed: unknown = document.toJS({ maxAliasCount: 50 });
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return { data: parsed as Record<string, unknown>, body, readable: true };
+    if (parsed !== null && typeof parsed === 'object' && Object.getPrototypeOf(parsed) === Object.prototype) return { data: parsed as Record<string, unknown>, body, readable: true };
   } catch { /* Unreadable metadata is preserved on writes and classified as secret. */ }
   return { data: {}, body, readable: false };
 }
