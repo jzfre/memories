@@ -95,6 +95,21 @@ describe('a note that is gone without an MCP removal', () => {
       if (level === 'confidential') expect(await scope('confidential').history(PATH)).toEqual(versions);
     });
 
+  it('keeps its history closed after a failed create when another look saw the path at secret meanwhile', async () => {
+    const versions = await edited();
+    await unlink(join(fx.vault, PATH));
+    const real = (fx.store as any).closeGone.bind(fx.store);
+    vi.spyOn(fx.store as any, 'closeGone').mockImplementationOnce(async (...args: unknown[]) => {
+      const before = await real(...args);
+      // A listing that could not take the lock saw the note back at secret; by the create's own look it is internal.
+      await (fx.store as any).hold(PATH, 'secret', -1);
+      await inObsidian(text('internal', '# Plan\nback'));
+      return before;
+    });
+    await expect(scope('internal').write(PATH, '# Plan\nfresh', '')).rejects.toMatchObject({ code: 'STALE_WRITE' });
+    await expectClosed(versions);
+  });
+
   it.each(['with its record', 'without a record, as an earlier version left it'])(
     'has its history back, %s, when a look found the vault empty and the notes then return', async kind => {
       const versions = await edited();

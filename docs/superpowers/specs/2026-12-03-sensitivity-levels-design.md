@@ -173,7 +173,8 @@ on it, in the periodic scan, and in its own writes.
   what it last held, so its history is closed to every connection for as
   long as it is missing. A note created through MCP at such a path closes
   the earlier versions for good; a create that fails takes back that
-  closure and nothing else.
+  closure and nothing else, and leaves it in place when something seen
+  meanwhile closes the path at `secret` as well.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing.
 - A scan that a fault of the host stops still records what it saw before

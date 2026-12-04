@@ -188,6 +188,9 @@ export class VaultStore {
   // which the note was seen back in place. Until the record is saved these count as written, and whoever next
   // holds the write lock for the path saves them first.
   private readonly owed = new Map<string, { closed: Seal['closed']; back: number }>();
+  // The create under way at a path whose history it closed first, and whether anything seen since then closes
+  // that path at `secret` on its own evidence. Writes run one at a time, so there is at most one.
+  private creating: { key: string; evidence: boolean } | undefined;
 
   constructor(root: string, stateDir: string) {
     this.root = resolve(root);
@@ -400,7 +403,6 @@ export class VaultStore {
     const next = classify(content).level;
     if (clearance !== undefined && !allows(clearance, next)) throw refused();
     let old: Note | undefined;
-    let met: Note | undefined; // what the last look before the rename found at the path
     let hidden = false;
     // Whatever becomes of this write, it has looked at the note in place, and that is recorded first.
     try { old = await this.looked(path); }
@@ -429,8 +431,7 @@ export class VaultStore {
         } finally { await handle.close(); }
         await checkedPath(vault, path);
         // Also catch external writes while the backup and temporary file were being saved.
-        met = await this.looked(path);
-        this.checkExpected(met, old?.hash ?? '');
+        this.checkExpected(await this.looked(path), old?.hash ?? '');
         await rename(temp, file);
       } finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
     };
@@ -439,14 +440,16 @@ export class VaultStore {
       await put();
     } else {
       // Closed before the note is created, so that a crash in between leaves the history closed, never open.
-      const before = await this.closeGone(hash(path));
+      const key = hash(path);
+      const before = await this.closeGone(key);
+      this.creating = { key, evidence: false };
       try { await put(); }
       catch (error) {
         // No note was created by this write, so the closure recorded for it is taken back. Only that: what the
         // attempt found in place, and anything else recorded meanwhile, stays.
-        if (before) await this.reopen(path, before, met).catch(() => undefined);
+        if (before) await this.reopen(key, before).catch(() => undefined);
         throw error;
-      }
+      } finally { this.creating = undefined; }
     }
     // The note is in place: a label raised by this write closes the saved versions exactly as seeing it in a scan
     // would, and a removal no longer accounts for an absence. The write is done, so a failure is left to the next scan.
@@ -605,6 +608,7 @@ export class VaultStore {
     if (!found) this.owed.delete(key);
     if (!found || !held) return found;
     let { seal } = found;
+    if (held.closed.secret !== undefined && this.creating?.key === key) this.creating.evidence = true;
     for (const level of SEALINGS) {
       const upTo = Math.min(held.closed[level] ?? -1, seal.newest);
       if (upTo > (seal.closed[level] ?? -1)) seal = { ...seal, closed: { ...seal.closed, [level]: upTo } };
@@ -647,6 +651,7 @@ export class VaultStore {
       if (!found) return;
       const { seal, unsaved } = found;
       const close = level !== undefined && (seal.closed[level] ?? -1) < seal.newest;
+      if (level === 'secret' && this.creating?.key === key) this.creating.evidence = true;
       // A removal accounts for an absence only until the note is seen in place again. A removal that came
       // after the look saved a newer version first, and still accounts for it.
       const returned = seal.removed && (back === undefined || seal.newest <= back);
@@ -659,16 +664,14 @@ export class VaultStore {
     }
   }
 
-  // With the write lock held, after a create that closed the path's history and then failed: only the closure
-  // made for that create is undone, and what the attempt found at the path is recorded again.
-  private async reopen(path: string, before: Seal, met: Note | undefined): Promise<void> {
-    const key = hash(path);
+  // With the write lock held, after a create that closed the path's history and then failed: the closure made
+  // for that create is undone and everything else the record holds stays. When something seen meanwhile closes
+  // the path at `secret` as well, the two cannot be told apart in the record, and the history stays closed.
+  private async reopen(key: string, before: Seal): Promise<void> {
     const found = await this.sealOf(key);
-    if (found) {
-      const { secret: _made, ...closed } = found.seal.closed;
-      await this.saveSeal(key, { ...found.seal, closed: before.closed.secret === undefined ? closed : { ...closed, secret: before.closed.secret } });
-    }
-    if (met) await this.recordSeen(path, sealing(met.content));
+    if (!found || this.creating?.evidence) return;
+    const { secret: _made, ...closed } = found.seal.closed;
+    await this.saveSeal(key, { ...found.seal, closed: before.closed.secret === undefined ? closed : { ...closed, secret: before.closed.secret } });
   }
 
   // With the write lock held: the note at the path as it is now, after recording that it was seen.
