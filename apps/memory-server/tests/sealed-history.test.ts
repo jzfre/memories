@@ -600,6 +600,67 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
+  it.each(['free', 'taken'])('has its history closed when another process removed it and Obsidian put it back during each of the three reads of a listing, the lock was %s afterwards, and it was deleted before the listing wrote down what it saw', async lockWas => {
+    await edited();
+    let current = (await fx.store.read(PATH)).hash;
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let rounds = 0;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      // The listing has read the record of the plan and is about to read the plan itself, each of the three times.
+      if (args[0] === PATH && args[1] === undefined && rounds < 3) {
+        rounds += 1;
+        await other.remove(PATH, current);
+        const back = text('internal', `# Plan\nput back ${rounds}`);
+        await inObsidian(back);
+        current = sha(back);
+        if (rounds === 3 && lockWas === 'taken') await mkdir(lock());
+      }
+      return read(...args);
+    });
+    const witness = (fx.store as any).witnessScan.bind(fx.store);
+    vi.spyOn(fx.store as any, 'witnessScan').mockImplementationOnce(async (...looks: unknown[]) => {
+      await unlink(join(fx.vault, PATH));
+      return witness(...looks);
+    });
+    const internal = scope('internal');
+    await internal.list();
+    vi.restoreAllMocks();
+    expect(rounds).toBe(3);
+    // What the listing saw counts as written, also while it cannot be.
+    expect(await internal.history(PATH)).toEqual([]);
+    if (lockWas === 'taken') await rmdir(lock());
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(5);
+    await expectClosed(versions);
+    await internal.list();
+    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toMatchObject({ removed: false });
+  });
+
+  it('stays restorable when two edits and then its removal through MCP saved its record during each of the three reads of a listing', async () => {
+    await edited();
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let rounds = 0;
+    let removed = '';
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      if (args[0] !== PATH || args[1] !== undefined || rounds === 3) return read(...args);
+      rounds += 1;
+      const now = await read(...args);
+      // The listing has read the plan, and another process saves the record again before the listing checks it.
+      if (rounds < 3) await other.write(PATH, text('internal', `# Plan\nedit ${rounds}`), now.hash);
+      else await other.remove(PATH, removed = now.hash);
+      return now;
+    });
+    const internal = scope('internal');
+    await internal.list();
+    vi.restoreAllMocks();
+    expect(rounds).toBe(3);
+    const history = await internal.history(PATH);
+    expect(history).toHaveLength(5);
+    expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(removed);
+  });
+
   it('is read once by the look that finds it back in place', async () => {
     await edited();
     const internal = scope('internal');

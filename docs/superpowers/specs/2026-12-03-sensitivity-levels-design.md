@@ -198,7 +198,11 @@ on it, in the periodic scan, and in its own writes.
   again before the record is written; a removal that follows the look still
   accounts for the absence. A scan does this for each note, right before it
   reads that note. If the record changes while the note is being read, the
-  note is read again, and what the earlier read saw is recorded too.
+  note is read again, and what the earlier read saw is recorded too. After
+  three such reads the look takes the write lock, under which no removal is
+  under way, reads the note once more and records what it finds. If the lock
+  is busy, its last read counts as having come back from any removal on
+  record.
 - Anything in a note's place that the server cannot read as a note (a file too
   large or not UTF-8, a folder, a symbolic link) still shows that the path is
   in use, so an earlier removal no longer accounts for a later absence. Its

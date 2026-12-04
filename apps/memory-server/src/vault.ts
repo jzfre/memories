@@ -601,15 +601,31 @@ export class VaultStore {
   private async sight(path: string, kept: string | undefined, read: () => Promise<Note>): Promise<Found & { looks: Look[] }> {
     const key = hash(path);
     const looks: Look[] = [];
-    for (let attempt = 1; ; attempt += 1) {
+    let found: Found = {};
+    for (let attempt = 1; attempt <= SIGHT_ATTEMPTS; attempt += 1) {
       const before = await this.recordStamp(kept, key);
       // Most notes have no saved versions, and so no record and no removal.
       const { stamp, removing } = before === NO_RECORD ? { stamp: -1, removing: undefined } : await this.removalBefore(key);
-      const found: Found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
+      found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
       const look = lookAt(path, found, removing !== undefined && found.note?.hash === removing ? -1 : stamp);
       if (look) looks.push(look);
-      if (attempt === SIGHT_ATTEMPTS || await this.recordStamp(kept, key) === before) return { ...found, looks };
+      if (await this.recordStamp(kept, key) === before) return { ...found, looks };
     }
+    // The record changed during every read. With the write lock held no removal is under way and none follows
+    // unseen, so the path is read once more there, and what is found is recorded at once.
+    const release = await this.acquireWriteLock(RECORD_WAIT_MS).catch(() => undefined);
+    if (!release) {
+      // Without the lock nothing tells which removal the last read came after: it counts as any.
+      const look = lookAt(path, found, Number.MAX_SAFE_INTEGER);
+      if (look) looks.push(look);
+      return { ...found, looks };
+    }
+    try {
+      found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
+      const look = lookAt(path, found, -1);
+      if (look) await this.recordSeen(path, look.level).catch(() => undefined);
+      return { ...found, looks };
+    } finally { await release(); }
   }
 
   // What tells one saved record from the next without reading it: every save puts a new file in place.
