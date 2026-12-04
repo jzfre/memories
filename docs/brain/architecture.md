@@ -44,6 +44,9 @@ and the [note model](../note-model.md).
 `kb_remove` requires the note's fetched SHA-256, saves its content in private
 history and removes only that file. `kb_restore` can recreate the removed note;
 pass an empty `expected_hash` to avoid replacing a note recreated in the meantime.
+A note that left the vault outside MCP cannot be restored through MCP, and
+versions saved before a path was seen above a connection's clearance stay
+closed to it: `VaultStore` keeps that record (`seal.json`) beside the versions.
 Restoring an existing note accepts its current hash and preserves its current
 content in history. Omitting the restore precondition remains supported for
 older clients. Ordinary Markdown and existing frontmatter remain supported;

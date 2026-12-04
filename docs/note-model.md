@@ -168,11 +168,13 @@ Known limits:
 - A saved version whose label cannot be read counts as `secret`, so that
   version and everything older is closed to every connection. The files stay in
   private history, where only the operator can recover them by hand.
-- Versions saved before a label was raised in Obsidian stay restorable by
-  connections that could read them then, if the note is later deleted, renamed
-  or moved in Obsidian without an MCP write in between. The
+- Versions saved before a label was raised stay closed to connections below
+  the new label, also after the label is lowered again, and a note deleted,
+  renamed or moved outside MCP cannot be restored through MCP. The server
+  learns of a raise only when it looks at the note, so a label raised and
+  lowered again between two looks leaves the earlier versions open. The
   [deployment guide](../deploy/README.md#sensitivity-levels) shows how to close
-  them when raising a label.
+  them for certain.
 - A misspelled key name (for example `sensitvity`) is not a label, so the note
   counts as unlabelled (`internal`). Use the templates so the key is never
   typed by hand.

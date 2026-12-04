@@ -3,6 +3,11 @@
 Status: approved by the owner on 2026-12-03. Built from
 `docs/superpowers/plans/2026-12-03-sensitivity-levels.md`.
 
+Amended on 2026-12-04 by two owner decisions made after the final review:
+saved versions stay closed once a label has been raised (see "Saved versions
+after a label is raised"), and a file the server cannot read no longer fails
+listing for connections.
+
 ## Intent
 
 The owner keeps one knowledge base for everything, including notes that must
@@ -120,12 +125,12 @@ the rest of this document.
 
 | Surface | Rule |
 |---|---|
-| `kb_peek`, `search`, overview | Built only from visible notes, including counts and folders. `kb_peek` also returns the connection's `clearance` |
+| `kb_peek`, `search`, overview | Built only from visible notes, including counts and folders. A file the server cannot read is left out. `kb_peek` also returns the connection's `clearance` |
 | `fetch` | A hidden note returns exactly what a missing path returns |
 | `kb_write` | Refused when the new content's level is above clearance, when it is below the current note's level, or when a hidden note holds the path |
 | `kb_edit` | Hidden reads as missing; the edited result follows the `kb_write` rules |
 | `kb_remove` | Hidden reads as missing; a visible note can be removed as today |
-| `kb_history` | Empty when the current note is hidden. Otherwise newest to oldest, stopping before the first saved version above clearance |
+| `kb_history` | Empty when the current note is hidden, and when the note is gone without an MCP removal. Otherwise newest to oldest, stopping before the first saved version that is above clearance or was saved before the path was seen above clearance |
 | `kb_restore` | Only versions `kb_history` would list; the restored content then follows the `kb_write` rules |
 | `kb_maintenance` | A report computed for this clearance (below) |
 
@@ -137,9 +142,43 @@ Consequences worth stating:
 - An edit that would break the frontmatter is refused, because the result
   would classify as `secret`.
 - Once a path has been above a connection's clearance, that connection loses
-  the history from before that point.
+  the history from before that point, for good.
+- A note deleted, renamed or moved outside MCP cannot be restored through
+  MCP. `kb_restore` recreates only a note that `kb_remove` took away.
 - Refusals on visible notes may say why (label lowered, level above
   clearance). Responses about hidden notes carry nothing about them.
+
+### Saved versions after a label is raised
+
+The owner changes labels in Obsidian, where the server is not watching. The
+server therefore keeps a small record beside each path's saved versions and
+updates it whenever it looks at the note: in every listing and search, in a
+fetch, history or restore call for that path, in a write or removal attempt
+on it, in the periodic scan, and in its own writes.
+
+- The record holds the level the path was seen at after the versions were
+  saved. A connection is offered no version saved before the path was seen
+  above its clearance. Lowering the label later does not reopen them.
+- Only a label the server can read closes versions. A label it cannot read
+  hides the note while it lasts, but it may be a half-typed edit, so it
+  closes nothing for good.
+- The record also says whether an MCP removal took the note away. A note
+  that is gone without one may have been raised first, and nothing shows
+  what it last held, so its history is closed to every connection for as
+  long as it is missing. A note created through MCP at such a path closes
+  the earlier versions for good.
+- A look that finds a path empty writes nothing down. A vault that is not
+  mounted yet, a sync in progress and a folder renamed and renamed back all
+  look the same, and a closure cannot be undone by the server.
+- Writing the record never fails or delays a read. A look that cannot write
+  it holds the level it saw in memory, answers history as if it were
+  written, and the next look or write saves it.
+- A record the server cannot read closes that path's history. Versions saved
+  before records existed have none: they stay as open as their own labels
+  allow while the note exists, and are closed while it is missing.
+- Version stamps only go up for a path, so "saved before" does not depend on
+  the clock.
+- The operator's view is not restricted. The files stay in private history.
 
 ### Maintenance and overview
 
@@ -152,8 +191,9 @@ Consequences worth stating:
   report. Instructions tell agents to leave such links alone.
 - One vault scan per refresh serves all clearances.
 - The maintenance command, run by the operator on the host, also prints note
-  counts per level and the paths whose label could not be read. That list
-  never goes through MCP.
+  counts per level, the paths whose label could not be read and the paths of
+  files it could not read at all. Those lists never go through MCP. The
+  service log says how many files a scan left out, without naming them.
 
 ### Cut-over and build order
 
@@ -202,9 +242,27 @@ clearance, and the private listener.
 - A saved version whose label cannot be read counts as `secret`, so that
   version and everything older is closed to every connection. The files stay
   in private history, where only the operator can recover them by hand.
-- Versions saved before a label was raised in Obsidian stay restorable by
-  connections that could read them then, if the note is later deleted,
-  renamed or moved in Obsidian without an MCP write in between.
+- The server knows only what it sees when it looks. A label raised and
+  lowered again with no look at the note in between leaves no record.
+  Neither does a raised note that leaves the vault before any look and is
+  then replaced, outside MCP, by a new note at the same path. Versions saved
+  before such a raise stay open. Removing that note's history directory on
+  the host closes them for certain.
+- A level that a look could not write down (the write lock was held for more
+  than a quarter of a second, or the state directory could not be written)
+  is held in the memory of that process only. It is lost if the process
+  stops before it is saved, and another process sharing the state does not
+  see it. Writes fail visibly in the same conditions.
+- A label set too high by mistake, once the server has seen it, closes the
+  earlier versions for good. So does a note created through MCP at a path
+  whose note was only missing for a while. The operator reopens them by
+  deleting the record file in that note's history directory.
+- Only a file's own condition is skipped (too large, not UTF-8, a name the
+  server does not accept). A permission fault or a folder the server cannot
+  read is a fault of the host and still fails the scan for everyone.
+- A note that was already missing when this version was installed has no
+  record, so its history is closed, including a note removed through MCP
+  before the upgrade.
 - `confidential` and `secret` notes are still plain files on the server host
   and in history. For `secret` notes the owner can additionally keep them off
   the server: an encryption plugin that stores a note as a non-Markdown file

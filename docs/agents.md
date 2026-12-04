@@ -162,8 +162,10 @@ endings); copy it from the fetched note. kb_write with expected_hash="" creates
 only; replacing an existing note uses its fetched hash. On conflict, fetch and
 reconcile first. Authorized kb_remove requires the fetched hash and retains
 history. For kb_restore, choose the version by hash and time and pass the
-current hash, or expected_hash="" when recreating a missing note. Restore
-saves current content in history before replacing it.
+current hash, or expected_hash="" when recreating a note that kb_remove took
+away. A note deleted, renamed or moved in Obsidian has no history through MCP;
+report that and leave its recovery to the owner. Restore saves current content
+in history before replacing it.
 Preserve original facts, unique details and sources. Report material updates
 and unavailable access. Keep credentials out of notes and responses. Use
 discovered tool names and their current schemas.

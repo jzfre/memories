@@ -29,8 +29,24 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 - The history walk stops at the first unreadable saved version.
 - Served counts cover only notes visible at that moment.
 - A hidden path answers like a missing one on writes that carry a hash.
-- Listing, search and `kb_peek` still fail while the vault holds an unreadable
-  Markdown file; this is unchanged.
+- Owner decision, 2026-12-04: a file the server cannot read is left out for
+  connections. `scan()` returns such paths; the maintenance command prints
+  them as `unreadableFiles` and the service log counts them. A fault that is
+  not one file's (permissions, no descriptors, an unreadable folder) still
+  fails the scan, or a broken host would be served as a smaller vault.
+- Owner decision, 2026-12-04: versions saved before a label was raised stay
+  closed. `seal.json` beside a path's versions records the level the path was
+  seen at and whether an MCP removal took the note away. Cost accepted by the
+  owner: a note deleted, renamed or moved outside MCP cannot be restored
+  through MCP.
+- Only a readable label closes versions; a half-typed label must not.
+- Version stamps only go up per path, so the record does not depend on the
+  clock.
+- A look that finds a path empty writes nothing down. Recording it was tried
+  and dropped: one scan of an unmounted vault closed every history for good.
+- A record that cannot be saved does not fail a read or a completed write; a
+  look waits 250 ms for the lock and holds an unsaved level in memory, where
+  it closes history until the next look or write saves it.
 - Docs state that a `confidential` credential goes only to clients whose model
   runs on the owner's machines.
 - The local-only listener is built: credentials marked `private` authenticate
@@ -52,9 +68,12 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  13 test files, 195 tests passed; compiled stdio and HTTP smoke passed.
+  14 test files, 252 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 29 record-keeping rules in `vault.ts` removed in turn: every
+  removal fails a test. A concurrent run over two stores sharing one state
+  directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.
-- Scan of the 2587 added lines in `git diff main...HEAD`: URLs and IPs are
-  loopback only (`127.0.0.1`, `localhost`); 1 e-mail, the commit attribution
-  address in the plan; home paths are the generic `/home/memories` and `~/`
+- Scan of the lines added since `main` and of the commit messages: URLs and
+  IPs are loopback only (`127.0.0.1`, `localhost`); e-mails are the commit
+  attribution addresses; home paths are the generic `/home/memories` and `~/`
   examples; long strings are placeholders, test credentials or file paths.

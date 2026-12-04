@@ -57,9 +57,10 @@ of legacy metadata and ordinary Markdown.
 Later work can add optional metadata linting, history pagination and explicit
 retention, a history-aware rename operation, and measured search improvements.
 History remains unbounded, and search currently reads the collection on each
-request. An unreadable or oversized note can fail a whole scan; any future
-partial-results mode should report skipped notes explicitly, not imply complete
-retrieval. Local filesystem checks do not isolate a malicious process with the
+request. A file the server cannot read, such as an oversized note, is left out
+of a scan and of what connections see; the maintenance command lists such files
+and the service log counts them, so retrieval is not silently incomplete for the
+operator. Local filesystem checks do not isolate a malicious process with the
 same OS permissions. External editors and Sync also do not share the MCP lock;
 hash checks reduce conflicts but cannot make the final operation transactional
 with those applications.
