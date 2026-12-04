@@ -110,6 +110,71 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
+  it('keeps its history closed after a failed create when a fetch saw the note back at secret while the create was under way', async () => {
+    const versions = await edited();
+    await unlink(join(fx.vault, PATH));
+    const real = (fx.store as any).closeGone.bind(fx.store);
+    vi.spyOn(fx.store as any, 'closeGone').mockImplementationOnce(async (...args: unknown[]) => {
+      const marked = await real(...args);
+      // The note comes back at secret, a fetch sees it, and the owner lowers it before the create looks again.
+      await inObsidian(text('secret', '# Plan\nback, secret'));
+      await scope('internal').read(PATH).catch(() => undefined);
+      await inObsidian(text('internal', '# Plan\nlowered again'));
+      return marked;
+    });
+    await expect(scope('internal').write(PATH, '# Plan\nfresh', '')).rejects.toMatchObject({ code: 'STALE_WRITE' });
+    await expectClosed(versions);
+  });
+
+  /** A note that left outside MCP and was created again, where the create's closure could not be made final. */
+  async function createdWithItsMarkLeft() {
+    const versions = await edited();
+    await unlink(join(fx.vault, PATH));
+    vi.spyOn(fx.store as any, 'endCreate').mockRejectedValueOnce(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }));
+    await scope('internal').write(PATH, text('internal', '# Plan\nfresh'), '');
+    return versions;
+  }
+
+  it('has its history closed by a create whose closure could not be made final', async () => {
+    await expectClosed(await createdWithItsMarkLeft());
+  });
+
+  it('keeps the closure of a create that was cut short when a later create at its path fails', async () => {
+    const versions = await createdWithItsMarkLeft();
+    await unlink(join(fx.vault, PATH));
+    const real = (fx.store as any).closeGone.bind(fx.store);
+    vi.spyOn(fx.store as any, 'closeGone').mockImplementationOnce(async (...args: unknown[]) => {
+      const marked = await real(...args);
+      await inObsidian(text('internal', '# Plan\nback'));
+      return marked;
+    });
+    await expect(scope('internal').write(PATH, '# Plan\nagain', '')).rejects.toMatchObject({ code: 'STALE_WRITE' });
+    await expectClosed(versions);
+  });
+
+  it.each(['a raise that a listing sees', 'an edit through MCP'])(
+    'keeps the closure of a create that was cut short after %s', async what => {
+      const versions = await createdWithItsMarkLeft();
+      if (what.startsWith('a raise')) {
+        await inObsidian(text('confidential', '# Plan\nraised'));
+        await scope('internal').list();
+        await inObsidian(text('internal', '# Plan\nlowered again'));
+      } else {
+        const internal = scope('internal');
+        await internal.write(PATH, text('internal', '# Plan\nedited'), (await internal.read(PATH)).hash);
+      }
+      await expectClosed(versions);
+    });
+
+  it('records the closure of a finished create as final', async () => {
+    await edited();
+    await unlink(join(fx.vault, PATH));
+    await scope('internal').write(PATH, text('internal', '# Plan\nfresh'), '');
+    const seal = JSON.parse(await readFile(sealFile(), 'utf8'));
+    expect(seal).not.toHaveProperty('creating');
+    expect(seal.closed.secret).toBe(seal.newest);
+  });
+
   it.each(['with its record', 'without a record, as an earlier version left it'])(
     'has its history back, %s, when a look found the vault empty and the notes then return', async kind => {
       const versions = await edited();
@@ -199,16 +264,17 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
-  it.each(['public', 'internal'])(
-    'has its history closed when it was seen back in place, labelled %s, while its record could not be read', async label => {
+  it.each([['public', 'history'], ['internal', 'history'], ['internal', 'state']] as const)(
+    'has its history closed when it was seen back in place, labelled %s, while the %s directory could not be read', async (label, which) => {
       await edited();
       const internal = scope('internal');
       await internal.remove(PATH, (await internal.read(PATH)).hash);
       const versions = await fx.store.history(PATH);
       await inObsidian(text(label, '# Plan\nput back'));
-      await chmod(join(fx.state, 'history'), 0o000);
+      const taken = which === 'history' ? join(fx.state, 'history') : fx.state;
+      await chmod(taken, 0o000);
       try { await internal.list(); }
-      finally { await chmod(join(fx.state, 'history'), 0o755); }
+      finally { await chmod(taken, 0o755); }
       await unlink(join(fx.vault, PATH));
       await expectClosed(versions);
       // Once the record can be read again, the next scan writes down that the removal no longer accounts for it.
@@ -248,6 +314,29 @@ describe('a note that is gone without an MCP removal', () => {
     const history = await internal.history(PATH);
     expect(history).toHaveLength(3);
     expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(removed);
+  });
+
+  it('has its history closed when it was first removed and put back while a scan was under way, and deleted later', async () => {
+    const internal = scope('internal');
+    const first = await internal.write(PATH, text('internal', '# Plan\nfirst'), '');
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let done = false;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      // The scan is under way and has not reached the plan yet.
+      if (!done && args[0] !== PATH && args[1] === undefined) {
+        done = true;
+        await other.remove(PATH, first.hash);
+        await inObsidian(text('internal', '# Plan\nput back'));
+      }
+      return read(...args);
+    });
+    await internal.list();
+    expect(done).toBe(true);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(1);
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
   });
 
   it('is read once by the look that finds it back in place', async () => {
@@ -680,6 +769,31 @@ describe('the record kept beside the saved versions', () => {
     expect(await scope('confidential').history(PATH)).toEqual(versions);
   });
 
+  it('applies what a look still owes when another call writes it down while the history is being read', async () => {
+    const versions = await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await mkdir(lock());
+    await scope('internal').list();
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    let walking = false;
+    const walk = (fx.store as any).visibleVersions.bind(fx.store);
+    vi.spyOn(fx.store as any, 'visibleVersions').mockImplementation(async (...args: unknown[]) => {
+      walking = true;
+      try { return await walk(...args); } finally { walking = false; }
+    });
+    const load = (fx.store as any).loadSeal.bind(fx.store);
+    vi.spyOn(fx.store as any, 'loadSeal').mockImplementation(async (...args: unknown[]) => {
+      const seal = await load(...args);
+      // The record was read as it stood; before the walk goes on, another call saves what was owed and forgets it.
+      if (walking) { walking = false; await (fx.store as any).sealOf(args[0]); }
+      return seal;
+    });
+    expect(await scope('internal').history(PATH)).toEqual([]);
+    vi.restoreAllMocks();
+    await rmdir(lock());
+    await expectClosed(versions, ['public', 'internal']);
+  });
+
   it.each([0, 1])('still writes the other records of a scan when one of them cannot be saved (case %s)', async failing => {
     const paths = ['First.md', 'Second.md'];
     for (const path of paths) {
@@ -776,6 +890,24 @@ describe('a version that an earlier build saved after the record was written', (
     expect(await scope('internal').history(PATH)).toEqual([]);
     await rmdir(lock());
     await expectClosed(versions, ['public', 'internal']);
+  });
+
+  it('is counted when a look reads which removal the note has come back from', async () => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const record = await readFile(sealFile(), 'utf8');
+    expect(JSON.parse(record).removed).toBe(true);
+    // The note is put back, and an earlier build saves a version of it and leaves the record as it was.
+    const back = text('internal', '# Plan\nput back');
+    await inObsidian(back);
+    await internal.write(PATH, text('internal', '# Plan\nedited'), sha(back));
+    await writeFile(sealFile(), record);
+    const versions = await fx.store.history(PATH);
+    expect(JSON.parse(record).newest).toBeLessThan(versions[0]!.createdAt);
+    await internal.list();
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
   });
 
   it('is followed by a newer stamp when this build saves the next version', async () => {

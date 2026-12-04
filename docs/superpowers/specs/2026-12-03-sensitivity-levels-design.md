@@ -172,9 +172,11 @@ on it, in the periodic scan, and in its own writes.
   that is gone without one may have been raised first, and nothing shows
   what it last held, so its history is closed to every connection for as
   long as it is missing. A note created through MCP at such a path closes
-  the earlier versions for good; a create that fails takes back that
-  closure and nothing else, and leaves it in place when something seen
-  meanwhile closes the path at `secret` as well.
+  the earlier versions for good. The create writes that closure as a mark of
+  its own before it creates the note. While the mark stands, also after a
+  crash, it closes the earlier versions to every connection. A create that
+  fails takes back its mark and nothing else, so a level that a look
+  recorded meanwhile stays.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing.
 - A scan that a fault of the host stops still records what it saw before
@@ -183,7 +185,8 @@ on it, in the periodic scan, and in its own writes.
 - A look reads which removal the record holds before it reads the note. A
   note then found in place has come back from that removal, even if it is
   deleted again before the record is written; a removal that follows the
-  look still accounts for the absence.
+  look still accounts for the absence. A scan does this for each note,
+  right before it reads that note.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
@@ -191,7 +194,8 @@ on it, in the periodic scan, and in its own writes.
   it, or a scan that cannot list the saved versions, holds what it saw in
   memory (the level, the newest version stamp at that moment, and that a
   removed note was back in place), answers history as if it were written,
-  and the next look, scan or write saves it.
+  and the next look, scan or write saves it. A history answer reads what is
+  held before it reads the record, so a save in between loses nothing.
 - A record the server cannot read closes that path's history. Versions saved
   before records existed have none: they stay as open as their own labels
   allow while the note exists, and are closed while it is missing. A version

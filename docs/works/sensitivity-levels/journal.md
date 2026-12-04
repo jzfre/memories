@@ -51,11 +51,11 @@ the clearance on the credential. A hidden note must be invisible on every tool.
   a label is read; a removal is recorded before the delete and taken back if
   it fails; a failed create takes its closure back; a record catches up with
   versions an earlier build saved; MCP labels filesystem errors by code.
-- From the Copilot reviews that day: every read inside a write or removal is
-  a recorded look; a write answers with what it wrote, never with a note that
-  replaced it; a scan that fails or cannot list the versions keeps what it
-  saw; history walks keep no content and look at the note once; a look reads
-  the recorded removal before the note; a bare YAML null is not a mapping.
+- From the Copilot reviews that day: every read inside a write or removal is a
+  recorded look; a write answers with what it wrote; a failed scan keeps what
+  it saw; history walks keep no content and look once; a look reads the
+  recorded removal before the note; a create's closure is its own mark; a bare
+  YAML null is no mapping.
 - Kept after that review: a call for one path answers not found on a host
   fault too, so hidden and unreadable notes cannot be told apart.
 - Version is `0.3.0`.
@@ -71,8 +71,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  14 test files, 299 tests passed; compiled stdio and HTTP smoke passed.
-- Each of the 55 record-keeping rules in `vault.ts` removed in turn: every
+  14 test files, 309 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 64 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.

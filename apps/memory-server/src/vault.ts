@@ -42,7 +42,9 @@ const LOCK_WAIT_MS = 15_000;
 // A look at the vault waits only this long to write down what it saw; a read must not stall behind the write lock.
 const RECORD_WAIT_MS = 250;
 const sealStamp = z.number().int().nonnegative().refine(Number.isSafeInteger);
-const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(),
+// `creating` marks a create under way at a path whose history it closes: versions up to that stamp are closed to
+// every connection, like `closed.secret`, but kept apart from it so that a create that fails takes back only its own.
+const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(), creating: sealStamp.optional(),
   closed: z.object({ internal: sealStamp.optional(), confidential: sealStamp.optional(), secret: sealStamp.optional() }).strict() }).strict();
 type Seal = z.infer<typeof sealSchema>;
 type Sealing = keyof Seal['closed'];
@@ -188,9 +190,6 @@ export class VaultStore {
   // which the note was seen back in place. Until the record is saved these count as written, and whoever next
   // holds the write lock for the path saves them first.
   private readonly owed = new Map<string, { closed: Seal['closed']; back: number }>();
-  // The create under way at a path whose history it closed first, and whether anything seen since then closes
-  // that path at `secret` on its own evidence. Writes run one at a time, so there is at most one.
-  private creating: { key: string; evidence: boolean } | undefined;
 
   constructor(root: string, stateDir: string) {
     this.root = resolve(root);
@@ -310,7 +309,7 @@ export class VaultStore {
     const notes: Note[] = [];
     const looks: Look[] = [];
     const failed: { path: string; error: unknown }[] = [];
-    const kept = await this.keptKeys().catch(() => undefined);
+    const kept = await this.historyRoot().catch(() => undefined);
     const visit = async (prefix: string): Promise<void> => {
       const folder = await checkedPath(vault, prefix, false, true);
       const entries = await readdir(folder, { withFileTypes: true });
@@ -321,9 +320,7 @@ export class VaultStore {
         if (entry.isDirectory()) await visit(path);
         else if (entry.isFile() && /\.md$/i.test(entry.name)) {
           try {
-            // Without a list of the saved versions, any record may hold a removal.
-            const key = hash(path);
-            const back = !kept ? Number.MAX_SAFE_INTEGER : kept.has(key) ? await this.removalBefore(key) : -1;
+            const back = await this.removalBeforeScanned(kept, hash(path));
             const note = await this.read(path);
             notes.push(note);
             looks.push({ note, back });
@@ -439,17 +436,17 @@ export class VaultStore {
       await this.backup(old);
       await put();
     } else {
-      // Closed before the note is created, so that a crash in between leaves the history closed, never open.
+      // Marked before the note is created, so that a crash in between leaves the history closed, never open.
       const key = hash(path);
-      const before = await this.closeGone(key);
-      this.creating = { key, evidence: false };
+      const marked = await this.closeGone(key);
       try { await put(); }
       catch (error) {
-        // No note was created by this write, so the closure recorded for it is taken back. Only that: what the
-        // attempt found in place, and anything else recorded meanwhile, stays.
-        if (before) await this.reopen(key, before).catch(() => undefined);
+        // No note was created by this write, so its mark is taken back. What looks recorded meanwhile stays.
+        if (marked) await this.endCreate(key, false).catch(() => undefined);
         throw error;
-      } finally { this.creating = undefined; }
+      }
+      // A mark that cannot be made final stays, and closes the history just the same.
+      if (marked) await this.endCreate(key, true).catch(() => undefined);
     }
     // The note is in place: a label raised by this write closes the saved versions exactly as seeing it in a scan
     // would, and a removal no longer accounts for an absence. The write is done, so a failure is left to the next scan.
@@ -514,7 +511,7 @@ export class VaultStore {
     const createdAt = Math.max(Date.now(), seal.newest + 1);
     const level = sealing(note.content);
     // The record is saved before the version: after a crash it may run ahead of the versions, never behind them.
-    await this.saveSeal(key, { newest: createdAt, removed: false, closed: level ? { ...seal.closed, [level]: createdAt } : seal.closed });
+    await this.saveSeal(key, { ...seal, newest: createdAt, removed: false, closed: level ? { ...seal.closed, [level]: createdAt } : seal.closed });
     const version = `${createdAt}-${randomUUID()}`;
     const saved: SavedVersion = { path: note.path, content: note.content, hash: note.hash, version, createdAt };
     await this.saveJson(dir, `${version}.json`, saved);
@@ -569,15 +566,30 @@ export class VaultStore {
   // holds none. A note that is then found in place has come back from that removal, whatever happens next.
   private async removalBefore(key: string): Promise<number> {
     try {
-      const seal = await this.standing(key);
-      return seal?.removed ? seal.newest : -1;
+      const seal = await this.loadSeal(key);
+      if (!seal?.removed) return -1;
+      return Math.max(seal.newest, await this.newestSaved(key) ?? -1); // as `standing` counts it
     } catch { return Number.MAX_SAFE_INTEGER; } // a record that cannot be read may hold any removal
+  }
+
+  // The same for each note of a scan, where most notes have no saved versions and so no removal: one check
+  // of the note's history directory, made right before the note is read, and the record only when there is one.
+  // `kept` is the directory that holds them all, undefined when it cannot be used.
+  private async removalBeforeScanned(kept: string | undefined, key: string): Promise<number> {
+    if (kept === undefined) return Number.MAX_SAFE_INTEGER;
+    try { await lstat(join(kept, key)); }
+    catch (error) { return hasCode(error, 'ENOENT') ? -1 : Number.MAX_SAFE_INTEGER; }
+    return this.removalBefore(key);
+  }
+
+  private async historyRoot(): Promise<string> {
+    const { state } = await this.ready();
+    return checkedPath(state, 'history', false, true);
   }
 
   /** The names of the history directories, one per path with saved versions. */
   private async keptKeys(): Promise<Set<string>> {
-    const { state } = await this.ready();
-    try { return new Set(await readdir(await checkedPath(state, 'history', false, true))); }
+    try { return new Set(await readdir(await this.historyRoot())); }
     catch (error) { if (hasCode(error, 'ENOENT')) return new Set(); throw error; }
   }
 
@@ -608,7 +620,6 @@ export class VaultStore {
     if (!found) this.owed.delete(key);
     if (!found || !held) return found;
     let { seal } = found;
-    if (held.closed.secret !== undefined && this.creating?.key === key) this.creating.evidence = true;
     for (const level of SEALINGS) {
       const upTo = Math.min(held.closed[level] ?? -1, seal.newest);
       if (upTo > (seal.closed[level] ?? -1)) seal = { ...seal, closed: { ...seal.closed, [level]: upTo } };
@@ -651,27 +662,16 @@ export class VaultStore {
       if (!found) return;
       const { seal, unsaved } = found;
       const close = level !== undefined && (seal.closed[level] ?? -1) < seal.newest;
-      if (level === 'secret' && this.creating?.key === key) this.creating.evidence = true;
       // A removal accounts for an absence only until the note is seen in place again. A removal that came
       // after the look saved a newer version first, and still accounts for it.
       const returned = seal.removed && (back === undefined || seal.newest <= back);
       if (!unsaved && !close && !returned) return;
-      await this.saveSeal(key, { newest: seal.newest, removed: seal.removed && !returned,
+      await this.saveSeal(key, { ...seal, removed: seal.removed && !returned,
         closed: close ? { ...seal.closed, [level]: seal.newest } : seal.closed });
     } catch (error) {
       await this.hold(path, level, back);
       throw error;
     }
-  }
-
-  // With the write lock held, after a create that closed the path's history and then failed: the closure made
-  // for that create is undone and everything else the record holds stays. When something seen meanwhile closes
-  // the path at `secret` as well, the two cannot be told apart in the record, and the history stays closed.
-  private async reopen(key: string, before: Seal): Promise<void> {
-    const found = await this.sealOf(key);
-    if (!found || this.creating?.evidence) return;
-    const { secret: _made, ...closed } = found.seal.closed;
-    await this.saveSeal(key, { ...found.seal, closed: before.closed.secret === undefined ? closed : { ...closed, secret: before.closed.secret } });
   }
 
   // With the write lock held: the note at the path as it is now, after recording that it was seen.
@@ -692,14 +692,29 @@ export class VaultStore {
   // Only this create closes them. A look that finds the path empty writes nothing down: a vault that is not
   // mounted yet, a sync in progress or a folder renamed and renamed back look exactly the same, and the
   // history of a missing note is closed anyway for as long as it is missing.
-  // Returns the record as it was when this closed something, for a create that then fails.
-  private async closeGone(key: string): Promise<Seal | undefined> {
+  // The closure is written as a mark of its own, and `endCreate` makes it final or takes it back. True when marked.
+  private async closeGone(key: string): Promise<boolean> {
     const found = await this.sealOf(key);
-    if (!found || found.seal.removed) return undefined;
-    const { seal, unsaved } = found;
-    if (!unsaved && (seal.closed.secret ?? -1) >= seal.newest) return undefined;
-    await this.saveSeal(key, { ...seal, closed: { ...seal.closed, secret: seal.newest } });
-    return seal;
+    if (!found) return false;
+    let { seal } = found;
+    // A mark already there is what a create that was cut short left behind: it stands for good.
+    if (seal.creating !== undefined) {
+      const { creating, ...rest } = seal;
+      seal = { ...rest, closed: { ...rest.closed, secret: Math.max(rest.closed.secret ?? -1, creating) } };
+      await this.saveSeal(key, seal);
+    }
+    if (seal.removed || (!found.unsaved && (seal.closed.secret ?? -1) >= seal.newest)) return false;
+    await this.saveSeal(key, { ...seal, creating: seal.newest });
+    return true;
+  }
+
+  // With the write lock held: the create that marked this path has ended. Its closure becomes final when the
+  // note was created and is dropped when it was not. Nothing else in the record changes.
+  private async endCreate(key: string, created: boolean): Promise<void> {
+    const found = await this.sealOf(key);
+    if (found?.seal.creating === undefined) return;
+    const { creating, ...seal } = found.seal;
+    await this.saveSeal(key, created ? { ...seal, closed: { ...seal.closed, secret: Math.max(seal.closed.secret ?? -1, creating) } } : seal);
   }
 
   // Without the lock: whether seeing this note adds anything to the record kept with its saved versions.
@@ -799,12 +814,13 @@ export class VaultStore {
     try {
       if (current && !allows(clearance, current.sensitivity)) return [];
       const key = hash(path);
-      const seal = await this.loadSeal(key);
-      // What a look saw and could not write down counts as written.
+      // What a look saw and could not write down counts as written. It is read before the record: a call that
+      // saves it meanwhile forgets it only after the record holds it.
       const held = this.owed.get(key);
+      const seal = await this.loadSeal(key);
       // Gone, and not through an MCP removal: the label may have been raised first, and nothing shows what the note last held.
       if (!current && (!seal?.removed || seal.newest <= (held?.back ?? -1))) return [];
-      const cutoff = Math.max(-1, ...SEALINGS.filter(level => !allows(clearance, level))
+      const cutoff = Math.max(seal?.creating ?? -1, ...SEALINGS.filter(level => !allows(clearance, level))
         .flatMap(level => [seal?.closed[level] ?? -1, held?.closed[level] ?? -1]));
       let files: string[];
       try { files = await readdir(await this.historyDirectory(path)); }
