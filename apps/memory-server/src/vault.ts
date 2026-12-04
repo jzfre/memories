@@ -408,20 +408,33 @@ export class VaultStore {
     if (clearance !== undefined && old && below(next, old.sensitivity)) throw refused();
     const { vault } = await this.ready();
     const file = await checkedPath(vault, path, true);
-    if (old) await this.backup(old);
-    else await this.closeGone(hash(path));
-    const temp = join(dirname(file), `.memories-${randomUUID()}.tmp`);
-    const handle = await open(temp, 'wx', 0o600);
-    try {
+    const put = async () => {
+      const temp = join(dirname(file), `.memories-${randomUUID()}.tmp`);
+      const handle = await open(temp, 'wx', 0o600);
       try {
-        await handle.writeFile(content, 'utf8');
-        await handle.sync();
-      } finally { await handle.close(); }
-      await checkedPath(vault, path);
-      // Also catch external writes while the backup and temporary file were being saved.
-      this.checkExpected(await this.current(path), old?.hash ?? '');
-      await rename(temp, file);
-    } finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+        try {
+          await handle.writeFile(content, 'utf8');
+          await handle.sync();
+        } finally { await handle.close(); }
+        await checkedPath(vault, path);
+        // Also catch external writes while the backup and temporary file were being saved.
+        this.checkExpected(await this.current(path), old?.hash ?? '');
+        await rename(temp, file);
+      } finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+    };
+    if (old) {
+      await this.backup(old);
+      await put();
+    } else {
+      // Closed before the note is created, so that a crash in between leaves the history closed, never open.
+      const before = await this.closeGone(hash(path));
+      try { await put(); }
+      catch (error) {
+        // No note was created, so the path is as it was: the closure recorded for the new note is taken back.
+        if (before) await this.saveSeal(hash(path), before).catch(() => undefined);
+        throw error;
+      }
+    }
     const written = await this.read(path);
     // The note is in place: a label raised by this write closes the saved versions exactly as seeing it in a scan
     // would, and a removal no longer accounts for an absence. The write is done, so a failure is left to the next scan.
@@ -440,10 +453,17 @@ export class VaultStore {
       const { vault } = await this.ready();
       const file = await checkedPath(vault, path);
       this.checkExpected(await this.current(path), old.hash);
-      await unlink(file);
-      // Recorded only after the note is gone: a crash in between leaves the absence unaccounted for, which closes the history.
-      const found = await this.sealOf(hash(path));
-      if (found) await this.saveSeal(hash(path), { ...found.seal, removed: true });
+      // Recorded before the note goes: a removal that cannot be recorded removes nothing, and one that is done
+      // never reports a failure. After a crash in between, the next look sees the note in place and sets it right.
+      const key = hash(path);
+      const { seal } = (await this.sealOf(key))!; // the backup has just saved a record
+      await this.saveSeal(key, { ...seal, removed: true });
+      try { await unlink(file); }
+      catch (error) {
+        // The note is still in place, so this removal accounts for no absence.
+        await this.saveSeal(key, seal).catch(() => this.hold(path, undefined));
+        throw error;
+      }
     });
   }
 
@@ -545,20 +565,22 @@ export class VaultStore {
   }
 
   private async storedSeal(key: string): Promise<{ seal: Seal; unsaved: boolean } | undefined> {
+    let seal: Seal | undefined;
     let damaged = false;
-    try {
-      const seal = await this.loadSeal(key);
-      if (seal) return { seal, unsaved: false };
-    } catch (error) {
+    try { seal = await this.loadSeal(key); }
+    catch (error) {
       if (!hasCode(error, 'INVALID_SEAL')) throw error;
       damaged = true;
     }
     const names = await this.versionNames(key);
     if (!names) return undefined;
-    const newest = names.length ? Number(names[0]!.slice(0, names[0]!.indexOf('-'))) : 0;
+    const saved = names.length ? Number(names[0]!.slice(0, names[0]!.indexOf('-'))) : 0;
+    // A version newer than its record was saved by an earlier build, which keeps no record: the record catches up,
+    // so that what is closed from here on includes that version.
+    if (seal) return saved > seal.newest ? { seal: { ...seal, newest: saved }, unsaved: true } : { seal, unsaved: false };
     // Versions without a record were saved by an earlier build and stay as open as their labels allow.
     // A record that cannot be read closes them all: nothing else is safe to assume.
-    return { seal: { newest, removed: false, closed: damaged ? { secret: newest } : {} }, unsaved: true };
+    return { seal: { newest: saved, removed: false, closed: damaged ? { secret: saved } : {} }, unsaved: true };
   }
 
   private exists(path: string): Promise<boolean> {
@@ -598,12 +620,14 @@ export class VaultStore {
   // Only this create closes them. A look that finds the path empty writes nothing down: a vault that is not
   // mounted yet, a sync in progress or a folder renamed and renamed back look exactly the same, and the
   // history of a missing note is closed anyway for as long as it is missing.
-  private async closeGone(key: string): Promise<void> {
+  // Returns the record as it was when this closed something, for a create that then fails.
+  private async closeGone(key: string): Promise<Seal | undefined> {
     const found = await this.sealOf(key);
-    if (!found || found.seal.removed) return;
+    if (!found || found.seal.removed) return undefined;
     const { seal, unsaved } = found;
-    if (!unsaved && (seal.closed.secret ?? -1) >= seal.newest) return;
+    if (!unsaved && (seal.closed.secret ?? -1) >= seal.newest) return undefined;
     await this.saveSeal(key, { ...seal, closed: { ...seal.closed, secret: seal.newest } });
+    return seal;
   }
 
   // Without the lock: whether seeing this note adds anything to the record kept with its saved versions.

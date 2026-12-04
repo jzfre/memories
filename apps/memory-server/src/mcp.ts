@@ -25,8 +25,10 @@ export function createMcp(store: VaultStore, maintenance: Maintenance, vaultId =
     catch (error: any) {
       if (error?.code === 'SENSITIVITY_REFUSED') return { ...result({ error: 'sensitivity_refused', message: 'The note’s sensitivity would be lowered, would exceed this connection’s clearance, or cannot be read from its frontmatter. Keep a valid label at or above the current one; only the owner lowers labels, in Obsidian.' }), isError: true };
       // Do not expose filesystem paths, stack traces or note bodies in remote errors.
-      const code = /hash|conflict|changed|stale/i.test(error.message) ? 'conflict' :
-        /ENOENT|not found|not exist/i.test(error.message) ? 'not_found' : 'invalid_operation';
+      // A filesystem error carries the path in its message, so it is told apart by its code, never by its words.
+      const text = typeof error?.syscall === 'string' ? String(error.code) : String(error?.message);
+      const code = /hash|conflict|changed|stale/i.test(text) ? 'conflict' :
+        /ENOENT|not found|not exist/i.test(text) ? 'not_found' : 'invalid_operation';
       return { ...result({ error: code, message: code === 'conflict' ? 'The note changed. Fetch it again before editing.' : 'The operation could not be completed. Check the path, version and edit target.' }), isError: true };
     }
   };

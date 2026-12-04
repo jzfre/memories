@@ -38,6 +38,12 @@ it.each([
   ['----\nsensitivity: secret\n----\n# Four dashes', 'internal', true],
   ['\n# Text\n---\nsensitivity: secret\n---\n', 'internal', true],
   ['', 'internal', true],
+  // A lone carriage return ends a line in Obsidian, so it does here.
+  ['---\rsensitivity: secret\r---\r# Old Mac line endings', 'secret', true],
+  ['---\ntitle: T\rsensitivity: confidential\n---\n# Mixed', 'confidential', true],
+  ['---\rsensitivity: public\r---\r# x', 'public', true],
+  ['\r\r---\rsensitivity: public\r---\r# x', 'secret', false],
+  ['---\rsensitivity: public\r# never closed', 'secret', false],
   // YAML that parses only with a warning, and a key repeated in another spelling.
   ['---\nsensitivity: !custom public\n---\n', 'secret', false],
   ['---\n"sensitivity ": secret\n---\n', 'secret', true],
@@ -64,6 +70,10 @@ it('separates metadata from the body and keeps a BOM out of both', () => {
   expect(readFrontmatter('---\naliases: [broken\n---\n# Fallback')).toEqual({ data: {}, body: '# Fallback', readable: false });
   expect(readFrontmatter('---')).toEqual({ data: {}, body: '---', readable: false });
   expect(readFrontmatter('---\ntitle: T\nno close')).toEqual({ data: {}, body: '---\ntitle: T\nno close', readable: false });
+  // The body keeps its own line endings, whichever they are.
+  expect(readFrontmatter('---\r\ntitle: T\r\n---\r\n# Body\r\nmore\r\n')).toEqual({ data: { title: 'T' }, body: '# Body\r\nmore\r\n', readable: true });
+  expect(readFrontmatter('---\rtitle: T\r---\r# Body\rmore')).toEqual({ data: { title: 'T' }, body: '# Body\rmore', readable: true });
+  expect(readFrontmatter('---\ntitle: T\n---')).toEqual({ data: { title: 'T' }, body: '', readable: true });
 });
 
 it('orders the levels, never clears secret, and parses a clearance strictly', () => {

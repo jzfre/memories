@@ -79,7 +79,7 @@ Before deploying this version to a vault that holds notes:
 2. Read `levels` for the note count per level, `unreadableLabels` for the paths whose label cannot be read, and `unreadableFiles` for the files the server cannot read at all (over 2 MiB, not UTF-8, or a name the server does not accept, such as one with a backslash).
 3. Fix every path in `unreadableLabels` in Obsidian. Close any opening `---` line, fix invalid YAML, and use exactly one `sensitivity` key with one of the four words. Fix or move every path in `unreadableFiles`; connections are served without those files.
 4. Restore through MCP any removed note you still want back, with the version that is running now. History saved by an earlier version has no record of how a note left the vault, so after the upgrade the history of a note that is missing is closed to connections, including a note removed with `kb_remove` before the upgrade.
-5. Run the command again until both lists are empty. Stop every process of the earlier version that uses the same vault and state, including local stdio servers: an earlier version enforces no labels and saves versions without records. Then deploy.
+5. Run the command again until both lists are empty. Stop every process of the earlier version that uses the same vault and state, including local stdio servers: an earlier version enforces no labels and saves versions without records. A version it saves after step 1 is counted by the new version the next time it writes that note's record. Then deploy.
 
 After the upgrade the server keeps saved versions closed by itself. It records the level it sees at each path beside that path's saved versions (`seal.json` in `history/SHA256(relative-path)` in the private state), and a connection is offered no version saved before the path was seen above its clearance, even after the label is lowered again. A note deleted, renamed or moved in Obsidian has its MCP history closed to every connection for as long as it is missing, and for good once a note is created at that path through MCP; recover such a note from Obsidian's file recovery or a backup. A vault that is briefly empty (not mounted yet, or syncing) closes nothing for good: the history is back when the notes are.
 
@@ -199,8 +199,11 @@ in private deployment and client configuration. Copy `deploy/vaults.example.json
 to the private deployment configuration, replace
 placeholder credentials, and set `MEMORIES_CONFIG` in `config/server.env`. Preserve
 the current personal token, vault path and history path. Generate independent
-credentials for `work` and `family`. Keep the JSON mode 0600, outside all vaults and
-Git. Restart the service after configuration changes.
+credentials for `work` and `family`. The example's `confidential` credential is
+marked `"private": true`: set `MEMORIES_PRIVATE_PORT` as described under
+[sensitivity levels](#sensitivity-levels), or remove that entry, because the service
+does not start with a private credential and no private port. Keep the JSON mode
+0600, outside all vaults and Git. Restart the service after configuration changes.
 
 For example, add this to the private `server.env` after preparing the registry:
 

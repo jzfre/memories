@@ -24,7 +24,7 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 - A saved report without a `clearance` field is treated as absent.
 - `overview.md` is no longer written.
 - Delimiter lines may carry trailing spaces or tabs; `---` then `---` is empty.
-- A lone or unclosed `---` opener fails closed as `secret`.
+- A lone, unclosed or late `---` opener and YAML with a warning fail closed.
 - Unreadable paths (too large, not UTF-8, symlink) count as hidden.
 - The history walk stops at the first unreadable saved version.
 - Served counts cover only notes visible at that moment.
@@ -40,21 +40,22 @@ the clearance on the credential. A hidden note must be invisible on every tool.
   owner: a note deleted, renamed or moved outside MCP cannot be restored
   through MCP.
 - Only a readable label closes versions; a half-typed label must not.
-- Version stamps only go up per path, so the record does not depend on the
-  clock.
+- Version stamps only go up per path, so the record ignores the clock.
 - A look that finds a path empty writes nothing down. Recording it was tried
   and dropped: one scan of an unmounted vault closed every history for good.
 - A record that cannot be saved does not fail a read or a completed write; a
   look waits 250 ms for the lock and holds what it saw in memory, where it
   counts as written until the next look or write saves it.
-- Docs state that a `confidential` credential goes only to clients whose model
-  runs on the owner's machines.
-- The local-only listener is built: credentials marked `private` authenticate
-  only on a second loopback port, by bearer header.
+- Docs: a `confidential` credential goes only to clients with a local model.
+- Credentials marked `private` authenticate only on a second loopback port.
 - A write without a hash onto a hidden path is refused (`UNAVAILABLE_PATH`).
 - Refused content is checked before the path, so its refusal is path-blind.
-- A `---` block that does not start on the first line fails closed.
-- YAML that parses only with a warning fails closed; the parser prints nothing.
+- From the code review of 2026-12-04: a lone carriage return ends a line when
+  a label is read; a removal is recorded before the delete and taken back if
+  it fails; a failed create takes its closure back; a record catches up with
+  versions an earlier build saved; MCP labels filesystem errors by code.
+- Kept after that review: a call for one path answers not found on a host
+  fault too, so hidden and unreadable notes cannot be told apart.
 - Version is `0.3.0`.
 
 ## Changed
@@ -68,8 +69,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  14 test files, 257 tests passed; compiled stdio and HTTP smoke passed.
-- Each of the 33 record-keeping rules in `vault.ts` removed in turn: every
+  14 test files, 272 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 37 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.

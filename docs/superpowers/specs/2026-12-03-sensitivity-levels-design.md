@@ -99,6 +99,8 @@ the rest of this document.
   opening `---` without a closing one, YAML that fails to parse or is not a
   mapping, a value that is not one of the four words (typo, empty, list,
   number), or more than one key spelling `sensitivity` in different case.
+- Lines end at a line feed, a carriage return or both, as they do in
+  Obsidian, so a label Obsidian shows is the label the server reads.
 - The same function classifies current files and saved history versions.
 - `Note` gains a `sensitivity` field, so `fetch`, `search` and `kb_peek`
   results show it.
@@ -166,7 +168,9 @@ on it, in the periodic scan, and in its own writes.
   that is gone without one may have been raised first, and nothing shows
   what it last held, so its history is closed to every connection for as
   long as it is missing. A note created through MCP at such a path closes
-  the earlier versions for good.
+  the earlier versions for good; a create that fails takes that back.
+- A removal is recorded before the note is deleted and taken back if the
+  delete fails, so a removal that cannot be recorded removes nothing.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
@@ -176,7 +180,9 @@ on it, in the periodic scan, and in its own writes.
   as if it were written, and the next look, scan or write saves it.
 - A record the server cannot read closes that path's history. Versions saved
   before records existed have none: they stay as open as their own labels
-  allow while the note exists, and are closed while it is missing.
+  allow while the note exists, and are closed while it is missing. A version
+  an earlier build saved after a record was written is counted the next time
+  that record is written.
 - Version stamps only go up for a path, so "saved before" does not depend on
   the clock.
 - The operator's view is not restricted. The files stay in private history.
@@ -261,6 +267,14 @@ clearance, and the private listener.
 - Only a file's own condition is skipped (too large, not UTF-8, a name the
   server does not accept). A permission fault or a folder the server cannot
   read is a fault of the host and still fails the scan for everyone.
+- A call for one path answers "not found" for everything a connection may
+  not be shown, and that includes a note the host fails to read. Listing and
+  search fail visibly on the same fault, which is how the operator learns of
+  it. Telling the two apart per path would let a client test for hidden notes.
+- A look records the label against the newest version at the moment it
+  writes the record, not the moment it read the note. If the owner lowers
+  the label and a connection edits the note in between, the version saved by
+  that edit is closed too. The operator reopens it as above.
 - A note that was already missing when this version was installed has no
   record, so its history is closed, including a note removed through MCP
   before the upgrade.

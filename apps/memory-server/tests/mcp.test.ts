@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -55,6 +55,23 @@ it('does not interpret replacement text as JavaScript substitution patterns', as
     path: note.path, find: 'replace me', replace: replacement, expected_hash: note.hash,
   } })).isError).not.toBe(true);
   expect((await store.read(note.path)).content).toBe('# Note\n' + replacement);
+});
+
+it.each(['Hashes.md', 'Exchanged letters.md', 'Stale ideas.md'])(
+  'does not report a fault of the host as a conflict because of words in the path of %s', async name => {
+    const { store, client, dir } = await setup();
+    await store.write(name, '# Note');
+    await chmod(join(dir, 'vault', name), 0o000);
+    const result = await client.callTool({ name: 'kb_peek', arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(data(result).error).toBe('invalid_operation');
+  });
+
+it('still reports a missing note as not found and a changed note as a conflict', async () => {
+  const { store, client } = await setup();
+  const note = await store.write('Note.md', '# Note');
+  expect(data(await client.callTool({ name: 'fetch', arguments: { id: 'Missing.md' } })).error).toBe('not_found');
+  expect(data(await client.callTool({ name: 'kb_write', arguments: { path: note.path, content: '# Changed', expected_hash: 'f'.repeat(64) } })).error).toBe('conflict');
 });
 
 it('sanitizes resource failures as well as tool failures', async () => {

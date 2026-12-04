@@ -25,6 +25,7 @@ export function parseClearance(value: string | undefined): Clearance {
 export type Frontmatter = { data: Record<string, unknown>; body: string; readable: boolean };
 
 const FENCE = /^---[ \t]*$/;
+const BREAK = /\r\n|\r|\n/g;
 // JavaScript whitespace (which covers U+FEFF and U+00A0) and the zero-width characters.
 const INVISIBLE = /[\s\u200B\u200C\u200D\u2060]/;
 /** Removes invisible characters from both ends; a loop, since an edge regex backtracks on long lines. */
@@ -38,8 +39,8 @@ function strip(text: string): string {
 export function readFrontmatter(content: string): Frontmatter {
   // Ignore a BOM only while extracting metadata, never in returned/saved content.
   const markdown = content.startsWith('\uFEFF') ? content.slice(1) : content;
-  const raw = markdown.split('\n');
-  const lines = raw.map(line => line.replace(/\r$/, ''));
+  // A lone carriage return ends a line in Obsidian, so it ends one here: a label Obsidian shows is a label read.
+  const lines = markdown.split(BREAK);
   if (!FENCE.test(lines[0]!)) {
     // A fence hidden behind blank lines or invisible characters may hide a label: fail closed.
     for (const line of lines) {
@@ -50,7 +51,14 @@ export function readFrontmatter(content: string): Frontmatter {
   }
   const close = lines.findIndex((line, index) => index > 0 && FENCE.test(line));
   if (close < 0) return { data: {}, body: markdown, readable: false };
-  const body = raw.slice(close + 1).join('\n');
+  // The body starts after the closing fence's own line break and keeps its line endings as they are.
+  let body = '';
+  let line = 0;
+  for (const found of markdown.matchAll(BREAK)) {
+    if (line++ < close) continue;
+    body = markdown.slice(found.index + found[0].length);
+    break;
+  }
   try {
     // logLevel 'error' keeps every error and warning on the document and prints nothing.
     const document = parseDocument(lines.slice(1, close).join('\n'), { logLevel: 'error' });
