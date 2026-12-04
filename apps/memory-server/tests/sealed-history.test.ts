@@ -19,6 +19,7 @@ const inObsidian = (content: string) => writeFile(join(fx.vault, PATH), content)
 const historyDir = (path = PATH) => join(fx.state, 'history', createHash('sha256').update(path).digest('hex'));
 const sealFile = (path = PATH) => join(historyDir(path), 'seal.json');
 const lock = () => join(fx.state, 'write.lock');
+const sha = (content: string) => createHash('sha256').update(content).digest('hex');
 /** Three writes by a connection at `level`, leaving two saved versions; returns them newest first. */
 async function edited(level: Clearance = 'internal') {
   const connection = scope(level);
@@ -244,6 +245,63 @@ describe('a label raised outside MCP', () => {
     await inObsidian(text('internal', '# Plan\nlowered again'));
     await expectClosed(versions, ['public', 'internal']);
     expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it.each([
+    ['a stale hash', 'STALE_WRITE', (raised: string) => scope('confidential').write(PATH, text('confidential', '# Plan\nmine'), 'f'.repeat(64))],
+    ['a lower label', 'SENSITIVITY_REFUSED', (raised: string) => scope('confidential').write(PATH, text('internal', '# Plan\nmine'), sha(raised))],
+    ['a stale hash on removal', 'STALE_WRITE', (raised: string) => scope('confidential').remove(PATH, 'f'.repeat(64))],
+  ] as const)('is recorded when a connection that may read the note is refused for %s', async (_name, code, attempt) => {
+    const versions = await edited();
+    const raised = text('confidential', '# Plan\nraised');
+    await inObsidian(raised);
+    await expect(attempt(raised)).rejects.toMatchObject({ code });
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it.each(['write', 'removal'])('is recorded when it happens while a %s is saving the previous version', async how => {
+    await edited();
+    const internal = scope('internal');
+    const note = await internal.read(PATH);
+    const real = (fx.store as any).backup.bind(fx.store);
+    vi.spyOn(fx.store as any, 'backup').mockImplementationOnce(async (...args: unknown[]) => {
+      await real(...args);
+      await inObsidian(text('confidential', '# Plan\nraised'));
+    });
+    const attempt = how === 'write' ? internal.write(PATH, text('internal', '# Plan\nfourth'), note.hash) : internal.remove(PATH, note.hash);
+    await expect(attempt).rejects.toMatchObject({ code: 'STALE_WRITE' });
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(3);
+    await expectClosed(versions, ['public', 'internal']);
+  });
+
+  it('holds a raise that a listing saw while the saved versions could not be listed', async () => {
+    const versions = await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await chmod(join(fx.state, 'history'), 0o000);
+    try { await scope('internal').list(); }
+    finally { await chmod(join(fx.state, 'history'), 0o755); }
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it('answers a write with what it wrote when the note is replaced right after by one above the clearance', async () => {
+    const mine = text('internal', '# New\nmine');
+    const read = fx.store.read.bind(fx.store);
+    let reads = 0;
+    // The store reads the path before the write, before the rename and after it: the third read is the last one.
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      if (args[1] === undefined && ++reads === 3) await writeFile(join(fx.vault, 'New.md'), text('confidential', '# Hidden title\nHIDDEN_BODY'));
+      return read(...args);
+    });
+    const written = await scope('internal').write('New.md', mine, '');
+    expect(reads).toBe(3);
+    expect(JSON.stringify(written)).not.toMatch(/Hidden title|HIDDEN_BODY/);
+    expect(written).toMatchObject({ path: 'New.md', title: 'New', sensitivity: 'internal', hash: sha(mine), content: mine });
   });
 
   it('is recorded when a connection raises the label through MCP', async () => {
@@ -481,6 +539,14 @@ describe('the record kept beside the saved versions', () => {
     expect(saved.closed.confidential).toBe(saved.newest);
   });
 
+  it('walks the saved versions without keeping their content', async () => {
+    await edited();
+    for (const walked of [await (fx.store as any).visibleVersions(PATH, 'internal'), await (fx.store as any).versions(PATH)]) {
+      expect(walked).toHaveLength(2);
+      for (const entry of walked) expect(Object.keys(entry).sort()).toEqual(['createdAt', 'hash', 'version']);
+    }
+  });
+
   it('keeps saved versions in order when the clock stands still and then runs backwards', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(5_000);
     const internal = scope('internal');
@@ -521,6 +587,39 @@ describe('a version that an earlier build saved after the record was written', (
     await unlink(join(fx.vault, PATH));
     await scope('internal').write(PATH, '# Plan\nfresh', '');
     await expectClosed(versions);
+  });
+
+  /** The path was seen confidential when the record was written; the owner lowered it and an earlier build saved a version. */
+  async function loweredAndEditedByEarlierBuild() {
+    await edited('confidential');
+    const record = await readFile(sealFile(), 'utf8');
+    expect(JSON.parse(record).closed.confidential).toBe(JSON.parse(record).newest);
+    const lowered = text('internal', '# Plan\nlowered');
+    await inObsidian(lowered);
+    await scope('internal').write(PATH, text('internal', '# Plan\nfourth'), sha(lowered));
+    await writeFile(sealFile(), record);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(3);
+    return versions;
+  }
+
+  it('is closed when the label is raised again to a level the record already holds', async () => {
+    const versions = await loweredAndEditedByEarlierBuild();
+    await inObsidian(text('confidential', '# Plan\nraised again'));
+    await scope('internal').list();
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    await expectClosed(versions, ['public', 'internal']);
+  });
+
+  it('is closed when the label is raised again and the look cannot write its record', async () => {
+    const versions = await loweredAndEditedByEarlierBuild();
+    await inObsidian(text('confidential', '# Plan\nraised again'));
+    await mkdir(lock());
+    await scope('internal').list();
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    expect(await scope('internal').history(PATH)).toEqual([]);
+    await rmdir(lock());
+    await expectClosed(versions, ['public', 'internal']);
   });
 
   it('is followed by a newer stamp when this build saves the next version', async () => {

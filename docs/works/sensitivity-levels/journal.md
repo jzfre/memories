@@ -20,13 +20,11 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 
 - Store methods without a clearance are the unscoped operator view.
 - Error codes: `SENSITIVITY_REFUSED` and `UNAVAILABLE_PATH`.
-- `maintenance.json` stays the `internal` report; the other two are new files.
-- A saved report without a `clearance` field is treated as absent.
-- `overview.md` is no longer written.
+- `maintenance.json` stays the `internal` report; a saved report without a
+  `clearance` field is treated as absent; `overview.md` is no longer written.
 - Delimiter lines may carry trailing spaces or tabs; `---` then `---` is empty.
 - A lone, unclosed or late `---` opener and YAML with a warning fail closed.
-- Unreadable paths (too large, not UTF-8, symlink) count as hidden.
-- The history walk stops at the first unreadable saved version.
+- Unreadable paths are hidden; a history walk stops at an unreadable version.
 - Served counts cover only notes visible at that moment.
 - A hidden path answers like a missing one on writes that carry a hash.
 - Owner decision, 2026-12-04: a file the server cannot read is left out for
@@ -48,12 +46,16 @@ the clearance on the credential. A hidden note must be invisible on every tool.
   counts as written until the next look or write saves it.
 - Docs: a `confidential` credential goes only to clients with a local model.
 - Credentials marked `private` authenticate only on a second loopback port.
-- A write without a hash onto a hidden path is refused (`UNAVAILABLE_PATH`).
-- Refused content is checked before the path, so its refusal is path-blind.
+- A write without a hash onto a hidden path is refused; refused content is
+  checked before the path, so its refusal is path-blind.
 - From the code review of 2026-12-04: a lone carriage return ends a line when
   a label is read; a removal is recorded before the delete and taken back if
   it fails; a failed create takes its closure back; a record catches up with
   versions an earlier build saved; MCP labels filesystem errors by code.
+- From the Copilot review that day: every read inside a write or removal is
+  a recorded look; a write answers with what it wrote, never with a note that
+  replaced it; a scan that cannot list the versions holds what it saw; the
+  history walks keep no content.
 - Kept after that review: a call for one path answers not found on a host
   fault too, so hidden and unreadable notes cannot be told apart.
 - Version is `0.3.0`.
@@ -69,12 +71,10 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  14 test files, 272 tests passed; compiled stdio and HTTP smoke passed.
-- Each of the 37 record-keeping rules in `vault.ts` removed in turn: every
+  14 test files, 282 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 44 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.
-- Scan of the lines added since `main` and of the commit messages: URLs and
-  IPs are loopback only (`127.0.0.1`, `localhost`); e-mails are the commit
-  attribution addresses; home paths are the generic `/home/memories` and `~/`
-  examples; long strings are placeholders, test credentials or file paths.
+- Privacy scan of the lines added since `main` and of the commit messages:
+  only loopback addresses, generic example paths, placeholders and attribution.

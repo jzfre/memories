@@ -149,6 +149,9 @@ Consequences worth stating:
   MCP. `kb_restore` recreates only a note that `kb_remove` took away.
 - Refusals on visible notes may say why (label lowered, level above
   clearance). Responses about hidden notes carry nothing about them.
+- The answer to a write describes what that write saved. If something else
+  replaces the note right afterwards, the answer does not describe the
+  newcomer, which may be above the connection's clearance.
 
 ### Saved versions after a label is raised
 
@@ -175,14 +178,15 @@ on it, in the periodic scan, and in its own writes.
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
 - Writing the record never fails or delays a read. A look that cannot write
-  it holds what it saw in memory (the level, the newest version stamp at
-  that moment, and that a removed note was back in place), answers history
-  as if it were written, and the next look, scan or write saves it.
+  it, or a scan that cannot list the saved versions, holds what it saw in
+  memory (the level, the newest version stamp at that moment, and that a
+  removed note was back in place), answers history as if it were written,
+  and the next look, scan or write saves it.
 - A record the server cannot read closes that path's history. Versions saved
   before records existed have none: they stay as open as their own labels
   allow while the note exists, and are closed while it is missing. A version
-  an earlier build saved after a record was written is counted the next time
-  that record is written.
+  an earlier build saved after a record was written is counted at the next
+  look at that note.
 - Version stamps only go up for a path, so "saved before" does not depend on
   the clock.
 - The operator's view is not restricted. The files stay in private history.
