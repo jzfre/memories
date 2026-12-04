@@ -45,8 +45,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 - A look that finds a path empty writes nothing down. Recording it was tried
   and dropped: one scan of an unmounted vault closed every history for good.
 - A record that cannot be saved does not fail a read or a completed write; a
-  look waits 250 ms for the lock and holds an unsaved level in memory, where
-  it closes history until the next look or write saves it.
+  look waits 250 ms for the lock and holds what it saw in memory, where it
+  counts as written until the next look or write saves it.
 - Docs state that a `confidential` credential goes only to clients whose model
   runs on the owner's machines.
 - The local-only listener is built: credentials marked `private` authenticate
@@ -68,8 +68,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  14 test files, 252 tests passed; compiled stdio and HTTP smoke passed.
-- Each of the 29 record-keeping rules in `vault.ts` removed in turn: every
+  14 test files, 257 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 33 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VaultScope } from '../src/scope.js';
 import { CLEARANCES, type Clearance } from '../src/sensitivity.js';
+import { VaultStore } from '../src/vault.js';
 import { levelsVault, text } from './levels-fixture.js';
 
 let fx: Awaited<ReturnType<typeof levelsVault>>;
@@ -347,6 +348,61 @@ describe('the record kept beside the saved versions', () => {
     expect(JSON.parse(await readFile(sealFile(), 'utf8')).closed).toMatchObject({ confidential: versions[0]!.createdAt });
     await expectClosed(versions, ['public', 'internal']);
     expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it.each(['confidential', 'internal', 'public'] as const)(
+    'holds that a removed note was seen back in place, labelled %s, while nobody released the write lock', async label => {
+      await edited();
+      const internal = scope('internal');
+      await internal.remove(PATH, (await internal.read(PATH)).hash);
+      const versions = await fx.store.history(PATH);
+      await inObsidian(text(label, '# Plan\nput back'));
+      await mkdir(lock());
+      await scope('confidential').list();
+      await scope('confidential').history(PATH);
+      await unlink(join(fx.vault, PATH));
+      for (const clearance of CLEARANCES) expect(await scope(clearance).history(PATH)).toEqual([]);
+      await rmdir(lock());
+      await scope('public').list();
+      expect(JSON.parse(await readFile(sealFile(), 'utf8')).removed).toBe(false);
+      await expectClosed(versions);
+      await scope('internal').write(PATH, '# Plan\nfresh', '');
+      await expectClosed(versions);
+    });
+
+  it('still restores a note that was removed through MCP after a look that could not write its record', async () => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    await inObsidian(text('internal', '# Plan\nput back'));
+    await mkdir(lock());
+    await internal.list();
+    await rmdir(lock());
+    // Another process removes the note again before this one has written down that it was back.
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    const back = await other.read(PATH);
+    await other.remove(PATH, back.hash);
+    expect((await internal.history(PATH))[0]!.hash).toBe(back.hash);
+    await internal.list();
+    const newest = (await internal.history(PATH))[0]!;
+    expect(newest.hash).toBe(back.hash);
+    expect((await internal.restore(PATH, newest.version, '')).hash).toBe(back.hash);
+  });
+
+  it('closes only what was saved before the raise when another process saves a version before the record catches up', async () => {
+    const versions = await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await mkdir(lock());
+    await scope('confidential').list();
+    await rmdir(lock());
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    const lowered = await other.read(PATH);
+    await other.write(PATH, text('internal', '# Plan\nedited after'), lowered.hash);
+    await scope('public').list();
+    expect((await scope('internal').history(PATH)).map(entry => entry.hash)).toEqual([lowered.hash]);
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toHaveLength(3);
   });
 
   it('holds a raise that a refused write saw while the record could not be saved', async () => {

@@ -171,8 +171,9 @@ on it, in the periodic scan, and in its own writes.
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
 - Writing the record never fails or delays a read. A look that cannot write
-  it holds the level it saw in memory, answers history as if it were
-  written, and the next look or write saves it.
+  it holds what it saw in memory (the level, the newest version stamp at
+  that moment, and that a removed note was back in place), answers history
+  as if it were written, and the next look, scan or write saves it.
 - A record the server cannot read closes that path's history. Versions saved
   before records existed have none: they stay as open as their own labels
   allow while the note exists, and are closed while it is missing.
@@ -248,11 +249,11 @@ clearance, and the private listener.
   then replaced, outside MCP, by a new note at the same path. Versions saved
   before such a raise stay open. Removing that note's history directory on
   the host closes them for certain.
-- A level that a look could not write down (the write lock was held for more
-  than a quarter of a second, or the state directory could not be written)
-  is held in the memory of that process only. It is lost if the process
-  stops before it is saved, and another process sharing the state does not
-  see it. Writes fail visibly in the same conditions.
+- What a look could not write down (the write lock was held for more than a
+  quarter of a second, or the state directory could not be written) is held
+  in the memory of that process only. It is lost if the process stops before
+  it is saved, and another process sharing the state does not see it until
+  then. Writes fail visibly in the same conditions.
 - A label set too high by mistake, once the server has seen it, closes the
   earlier versions for good. So does a note created through MCP at a path
   whose note was only missing for a while. The operator reopens them by

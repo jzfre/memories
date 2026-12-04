@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { markdownLinks, markdownTitle } from './markdown.js';
-import { allows, below, classify, levelOf, LEVELS, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
+import { allows, below, classify, levelOf, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
 
 export type Note = {
   path: string;
@@ -46,6 +46,7 @@ const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(),
   closed: z.object({ internal: sealStamp.optional(), confidential: sealStamp.optional(), secret: sealStamp.optional() }).strict() }).strict();
 type Seal = z.infer<typeof sealSchema>;
 type Sealing = keyof Seal['closed'];
+const SEALINGS = ['internal', 'confidential', 'secret'] as const satisfies readonly Sealing[];
 /** The level at which seeing this content closes saved versions: a label that can be read and is above `public`. */
 function sealing(content: string): Sealing | undefined {
   const { level, readable } = classify(content);
@@ -180,10 +181,11 @@ export class VaultStore {
   public readonly stateDir: string;
   private roots?: Promise<{ vault: string; state: string }>;
   private mutations: Promise<unknown> = Promise.resolve();
-  // The highest level a look saw at a path and could not write down, by history directory. It lives in this
-  // process only. Until the record is saved the path's history is closed below that level, and whoever next
-  // holds the write lock for the path saves it first.
-  private readonly owed = new Map<string, Sealing>();
+  // What a look saw at a path and could not write down, by history directory, held in this process only:
+  // for each level the note was seen at, the newest stamp the path had then, and the stamp of a removal after
+  // which the note was seen back in place. Until the record is saved these count as written, and whoever next
+  // holds the write lock for the path saves them first.
+  private readonly owed = new Map<string, { closed: Seal['closed']; back: number }>();
 
   constructor(root: string, stateDir: string) {
     this.root = resolve(root);
@@ -508,26 +510,38 @@ export class VaultStore {
       .filter(name => Number.isSafeInteger(stamp(name))).sort((a, b) => stamp(b) - stamp(a) || b.localeCompare(a));
   }
 
-  private owe(key: string, level: Sealing | undefined): void {
-    const held = this.owed.get(key);
-    if (level !== undefined && (held === undefined || below(held, level))) this.owed.set(key, level);
+  // The note at `path` was seen, with a label that closes at `level` (if any), and the record could not be
+  // written. The record is read as it stands, without the lock: what it holds now was saved before this look.
+  private async hold(path: string, level: Sealing | undefined): Promise<void> {
+    const key = hash(path);
+    const seal = await this.loadSeal(key).catch(() => undefined);
+    const back = seal?.removed && await this.exists(path) ? seal.newest : -1;
+    if (level === undefined && back < 0) return;
+    // Without a record that can be read, everything saved so far counts as saved before the look.
+    const upTo = seal?.newest ?? Number.MAX_SAFE_INTEGER;
+    const held = this.owed.get(key) ?? { closed: {}, back: -1 };
+    this.owed.set(key, { back: Math.max(held.back, back),
+      closed: level === undefined ? held.closed : { ...held.closed, [level]: Math.max(held.closed[level] ?? -1, upTo) } });
   }
 
   // With the write lock held. Undefined when the path has no saved versions and so nothing to record.
   // What a look still owes the record is saved first, so every caller starts from a record that is complete.
   private async sealOf(key: string): Promise<{ seal: Seal; unsaved: boolean } | undefined> {
     const found = await this.storedSeal(key);
-    const level = this.owed.get(key);
+    const held = this.owed.get(key);
     if (!found) this.owed.delete(key);
-    if (!found || level === undefined) return found;
-    let settled = found;
-    if ((found.seal.closed[level] ?? -1) < found.seal.newest) {
-      settled = { seal: { ...found.seal, closed: { ...found.seal.closed, [level]: found.seal.newest } }, unsaved: false };
-      await this.saveSeal(key, settled.seal);
+    if (!found || !held) return found;
+    let { seal } = found;
+    for (const level of SEALINGS) {
+      const upTo = Math.min(held.closed[level] ?? -1, seal.newest);
+      if (upTo > (seal.closed[level] ?? -1)) seal = { ...seal, closed: { ...seal.closed, [level]: upTo } };
     }
-    // A look that owed the same level meanwhile saw nothing this record does not now hold.
-    if (this.owed.get(key) === level) this.owed.delete(key);
-    return settled;
+    // A removal after the look saved a newer version first, and still accounts for the absence.
+    if (seal.removed && seal.newest <= held.back) seal = { ...seal, removed: false };
+    if (seal !== found.seal) await this.saveSeal(key, seal);
+    // What another look came to hold meanwhile is kept for the next time.
+    if (this.owed.get(key) === held) this.owed.delete(key);
+    return seal === found.seal ? found : { seal, unsaved: false };
   }
 
   private async storedSeal(key: string): Promise<{ seal: Seal; unsaved: boolean } | undefined> {
@@ -552,7 +566,7 @@ export class VaultStore {
   }
 
   // With the write lock held: the note at this path was seen, with a label that closes at `level` (if any).
-  // A level that cannot be saved is owed: see `owed`.
+  // What cannot be saved is owed: see `owed`.
   private async recordSeen(path: string, level: Sealing | undefined): Promise<void> {
     const key = hash(path);
     try {
@@ -565,7 +579,10 @@ export class VaultStore {
       if (!unsaved && !close && !back) return;
       await this.saveSeal(key, { newest: seal.newest, removed: seal.removed && !back,
         closed: close ? { ...seal.closed, [level]: seal.newest } : seal.closed });
-    } catch (error) { this.owe(key, level); throw error; }
+    } catch (error) {
+      await this.hold(path, level);
+      throw error;
+    }
   }
 
   // With the write lock held: the note at the path if it can be read, after recording that it was seen.
@@ -605,17 +622,19 @@ export class VaultStore {
   // taken only when a record is due, and only briefly and past the queue of this process's own writes: a look
   // never fails or stalls on its record. What it could not write down it owes (see `owed`), and the next look
   // or write settles it. While a path's record cannot be read, that path's history is closed anyway.
-  private async record(notes: Note[]): Promise<void> {
-    if (!notes.length) return;
-    const due = notes.map(note => ({ path: note.path, level: sealing(note.content) }));
+  // `settle` are history directories whose note is not there to be seen, but for which something is still owed.
+  private async record(notes: Note[], settle: string[] = []): Promise<void> {
+    if (!notes.length && !settle.length) return;
     let release: () => Promise<void>;
     try { release = await this.acquireWriteLock(RECORD_WAIT_MS); }
     catch (error) {
-      for (const { path, level } of due) this.owe(hash(path), level);
+      for (const note of notes) await this.hold(note.path, sealing(note.content));
       throw error;
     }
-    try { for (const { path, level } of due) await this.recordSeen(path, level).catch(() => undefined); }
-    finally { await release(); }
+    try {
+      for (const note of notes) await this.recordSeen(note.path, sealing(note.content)).catch(() => undefined);
+      for (const key of settle) await this.sealOf(key).catch(() => undefined);
+    } finally { await release(); }
   }
 
   private async witnessNote(note: Note): Promise<void> {
@@ -627,12 +646,14 @@ export class VaultStore {
     try {
       const { state } = await this.ready();
       const kept = new Set(await readdir(await checkedPath(state, 'history', false, true)));
+      const present = new Set<string>();
       const due: Note[] = [];
       for (const note of notes) {
         const key = hash(note.path);
+        present.add(key);
         if ((kept.has(key) || this.owed.has(key)) && await this.seenDue(note)) due.push(note);
       }
-      await this.record(due);
+      await this.record(due, [...this.owed.keys()].filter(key => !present.has(key)));
     } catch { /* owed, or left to the next look */ }
   }
 
@@ -675,14 +696,13 @@ export class VaultStore {
       const current = await this.current(path);
       if (current && !allows(clearance, current.sensitivity)) return [];
       const key = hash(path);
-      // A level a look saw and could not write down closes as if it had been written.
-      const owed = this.owed.get(key);
-      if (owed !== undefined && !allows(clearance, owed)) return [];
       const seal = await this.loadSeal(key);
+      // What a look saw and could not write down counts as written.
+      const held = this.owed.get(key);
       // Gone, and not through an MCP removal: the label may have been raised first, and nothing shows what the note last held.
-      if (!current && !seal?.removed) return [];
-      const cutoff = Math.max(-1, ...LEVELS.filter(level => level !== 'public' && !allows(clearance, level))
-        .map(level => seal?.closed[level as Sealing] ?? -1));
+      if (!current && (!seal?.removed || seal.newest <= (held?.back ?? -1))) return [];
+      const cutoff = Math.max(-1, ...SEALINGS.filter(level => !allows(clearance, level))
+        .flatMap(level => [seal?.closed[level] ?? -1, held?.closed[level] ?? -1]));
       let files: string[];
       try { files = await readdir(await this.historyDirectory(path)); }
       catch (error) { if (hasCode(error, 'ENOENT')) return []; throw error; }
