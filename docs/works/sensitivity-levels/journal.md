@@ -33,7 +33,12 @@ the clearance on the credential. A hidden note must be invisible on every tool.
   Markdown file; this is unchanged.
 - Docs state that a `confidential` credential goes only to clients whose model
   runs on the owner's machines.
-- The local-only listener is built: credentials marked `private` authenticate only on a second loopback port, by bearer header.
+- The local-only listener is built: credentials marked `private` authenticate
+  only on a second loopback port, by bearer header.
+- A write without a hash onto a hidden path is refused (`UNAVAILABLE_PATH`).
+- Refused content is checked before the path, so its refusal is path-blind.
+- A `---` block that does not start on the first line fails closed.
+- YAML that parses only with a warning fails closed; the parser prints nothing.
 - Version is `0.3.0`.
 
 ## Changed

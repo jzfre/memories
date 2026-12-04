@@ -10,7 +10,7 @@ Use your harness's documented MCP settings; the fields below describe the connec
 |---|---|
 | Remote, preferred when available | Streamable HTTP; URL `https://YOUR_HOST/mcp`; header `Authorization: Bearer YOUR_PRIVATE_TOKEN` |
 | Remote without custom headers | Streamable HTTP; URL `https://YOUR_HOST/YOUR_PRIVATE_TOKEN/mcp`; available only when the server operator enables `MEMORIES_CAPABILITY_URL=true`; choose no additional authentication |
-| Local process | Stdio; command `node`; arguments `/absolute/path/to/memories/apps/memory-server/dist/main.js`, `--stdio`; environment `MEMORIES_VAULT=/absolute/path/to/vault` and `MEMORIES_STATE=/absolute/path/outside/vault/memories-state` |
+| Local process | Stdio; command `node`; arguments `/absolute/path/to/memories/apps/memory-server/dist/main.js`, `--stdio`; environment `MEMORIES_VAULT=/absolute/path/to/vault` and `MEMORIES_STATE=/absolute/path/outside/vault/memories-state`, plus `MEMORIES_CLEARANCE` (`public`, `internal` or `confidential`; default `internal`) |
 
 The capability URL is itself a credential with the same access as the bearer token. Never put a real URL of that form in chat, notes, source control, screenshots or logs. The server does not implement OAuth. Each credential grants all nine tools over exactly one configured vault. Personal is the default client connection; a project's connection must replace it with that project's credential.
 
@@ -185,6 +185,8 @@ Put this in a project's agent instructions:
 
 ```markdown
 ### Memories sensitivity
+- Check the `clearance` that `kb_peek` returns; it is the highest level this connection can read.
+- A hosted model that sees a clearance above `internal` stops and reports a misconfiguration.
 - Every note returned by Memories reports its `sensitivity`.
 - `public`: may be quoted anywhere.
 - `internal`: use it for the owner's work; never put it in a public repository, issue, web request or third-party tool.
@@ -210,7 +212,8 @@ settings. This Claude Code example uses the paths from
   slashes. One leading slash is relative to the settings file, and `~/` is the
   home directory.
 - A `Read` deny rule also blocks the Edit and Write tools on that path. It
-  applies to Grep and Glob on a best-effort basis.
+  applies to Grep and Glob on a best-effort basis. It does not cover the
+  NotebookEdit tool.
 - Shell commands are only partly covered. Recognised file commands are blocked,
   but a script or a recursive search can still read the files. A real boundary
   needs the harness sandbox or operating-system permissions.

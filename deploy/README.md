@@ -75,10 +75,11 @@ Each note's `sensitivity` frontmatter decides which connections see it, and each
 
 Before deploying this version to a vault that holds notes:
 
-1. Run `pnpm maintenance` from the repository root against the real vault, with the same environment as the service (`MEMORIES_CONFIG` or the legacy variables). Set `MEMORIES_VAULT_ID` to check each vault in turn.
+1. Run `pnpm maintenance` from the repository root against the real vault, with the same environment as the service (`MEMORIES_CONFIG` or the legacy variables). Set `MEMORIES_VAULT_ID` to check each vault in turn. An installation that runs a [standalone release](#standalone-production-releases) without the workspace runs the new release's entry point instead, as the service account and with the service's environment file, for example `(set -a; . ~/services/memories/config/server.env; set +a; node ~/services/memories/releases/<release-id>/dist/main.js --maintenance)`.
 2. Read `levels` for the note count per level and `unreadableLabels` for the paths whose label cannot be read.
 3. Fix every path in `unreadableLabels` in Obsidian. Close any opening `---` line, fix invalid YAML, and use exactly one `sensitivity` key with one of the four words.
 4. Run the command again until `unreadableLabels` is empty, then deploy.
+5. After deploying, and whenever a label is raised later, close the older versions of each note whose label was raised in Obsidian. While the raised note is in place its history is closed to connections below the new label, but a later deletion, rename or move of the note in Obsidian re-opens the versions saved before the raise, listable and restorable at the old path, to the connections that could read them when they were saved. For a note raised to `confidential`, make one MCP edit to it with a `confidential` credential: the version that edit saves carries the new label and closes everything older. For a note raised to `secret`, or instead of that edit, remove that note's history directory on the host, `history/SHA256(relative-path)` in the private state; `printf '%s' 'Area/Note.md' | sha256sum` gives the hash for the path `Area/Note.md`.
 
 The command prints this list to the terminal. It never goes through MCP.
 
@@ -258,7 +259,7 @@ personal/family notes. Apply and verify project client overrides on every
 relevant device; existing chats may need a fresh connection.
 See [agent setup](../docs/agents.md#project-isolation).
 
-Before an upgrade, retain the current application build, units and environment file privately. Run the test suite, typecheck, build and compiled smoke check from the [operating guide](../docs/filesystem-memories.md#verification), then replace the build and restart Memories. Recheck authentication and a read after restart.
+Before an upgrade, retain the current application build, units and environment file privately. Before the first upgrade to a version that enforces `sensitivity` (0.3.0 or later), run the label check in [Sensitivity levels](#sensitivity-levels) against every vault. Run the test suite, typecheck, build and compiled smoke check from the [operating guide](../docs/filesystem-memories.md#verification), then replace the build and restart Memories. Recheck authentication and a read after restart.
 
 Back up the complete vault, private history/state, and required configuration with encryption. Keep a copy independent of both synced devices and test decryption and restoration. MCP history and Obsidian version history are useful undo layers; neither replaces an independent backup.
 

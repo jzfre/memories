@@ -130,14 +130,17 @@ each credential carries a clearance of `public`, `internal` or `confidential`.
 A note above a connection's clearance is hidden from every tool, resource,
 report and history listing, and a hidden note answers like a missing path. A
 label that is missing means `internal`; one the server cannot read with
-certainty means `secret`. The levels and rules are in the
-[operating guide](filesystem-memories.md#sensitivity-levels).
+certainty means `secret`. That includes a `---` block that does not start on
+the first line, YAML that parses only with a warning (for example a custom tag
+such as `!custom`), and a `sensitivity` key repeated in another spelling. The
+levels and rules are in the [operating guide](filesystem-memories.md#sensitivity-levels).
 
 The label can be created at or below the clearance and raised up to it through
-MCP. It never goes down through MCP, and no connection can write `secret`;
-lowering happens only in Obsidian. The grant lives outside editable notes, so
-an agent cannot change its own access by editing `sensitivity`. The server does
-not authenticate an agent's claimed name; the credential is the identity.
+MCP. An edit, overwrite or restore through MCP never lowers it, and no
+connection can write `secret`; lowering happens only in Obsidian. The grant
+lives outside editable notes, so an agent cannot change its own access by
+editing `sensitivity`. The server does not authenticate an agent's claimed
+name; the credential is the identity.
 
 Known limits:
 
@@ -146,11 +149,15 @@ Known limits:
   `confidential` credential goes only to clients whose model runs on the owner's
   machines. Marking the credential `private` makes the server refuse it on the
   public route.
+- A connection can remove a note it can see and write a new note with a lower
+  label at the same path. That is the copy limit above in another form.
 - A client that guesses a hidden note's exact path can learn the path is taken
-  only by trying to create a note there: a write without a hash, or with the
-  empty create-only hash, is refused, where on a free path it would create the
-  note. Every other call, including a write that carries a hash, answers exactly
-  as it does for a path that does not exist.
+  only by trying to create a note there with content it may write: a write
+  without a hash is refused, and a write with the empty create-only hash gets
+  the usual conflict, where on a free path either would create the note. Every
+  other call answers exactly as it does for a path that does not exist. That
+  includes a write that carries a hash, and a write whose content is above the
+  clearance or unreadable, which is refused before the path is looked at.
 - A link in a visible note already shows its target's name, hidden or not.
 - A cleanup agent may still rewrite a link to a hidden note because the report
   calls it broken. Instructions discourage it and history keeps the earlier
@@ -159,8 +166,13 @@ Known limits:
   version and everything older is closed to every connection. The files stay in
   private history, where only the operator can recover them by hand.
 - Versions saved before a label was raised in Obsidian stay restorable by
-  connections that could read them then, if the note is later deleted in
-  Obsidian without an MCP write in between.
+  connections that could read them then, if the note is later deleted, renamed
+  or moved in Obsidian without an MCP write in between. The
+  [deployment guide](../deploy/README.md#sensitivity-levels) shows how to close
+  them when raising a label.
+- A misspelled key name (for example `sensitvity`) is not a label, so the note
+  counts as unlabelled (`internal`). Use the templates so the key is never
+  typed by hand.
 - `confidential` and `secret` notes are still plain files on the server host
   and in history. For `secret` notes the owner can additionally keep them off
   the server: an encryption plugin that stores a note as a non-Markdown file

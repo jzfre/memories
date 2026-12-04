@@ -57,7 +57,8 @@ The server reads the level this way:
 
 - No frontmatter, empty frontmatter or no `sensitivity` key means `internal`.
 - One of the four words (trimmed, case-insensitive) means that level.
-- Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), YAML that fails to parse or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in different case.
+- Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), a `---` block that does not start on the first line (after blank lines, spaces or invisible characters), YAML that fails to parse, parses only with a warning (for example a custom tag such as `!custom`) or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in a different case or with stray spaces.
+- A misspelled key name, such as `sensitvity`, is not a label: the note counts as unlabelled (`internal`). Start notes from the templates so the key is never typed by hand.
 - A path the server cannot read and classify (too large, not UTF-8, a symlink) is hidden from a connection.
 - Saved history versions are classified by the same rules.
 
@@ -85,14 +86,17 @@ HTTP uses `Authorization: Bearer <token>` at `/mcp`. The listener binds loopback
 When explicitly enabled, capability mode also accepts `/<token>/mcp`. The entire URL is a credential. Keep it in private client configuration, never in a note, log, screenshot or repository. This service does not implement an OAuth sign-in flow.
 
 Each HTTP credential is bound to exactly one vault. The private registry defines
-`id`, absolute `path`, absolute `state`, and `token` for each vault; it must include
-`personal`. Tokens must be distinct, URL-safe and at least 32 bytes. Vault and
-state directories must not overlap, including through symlink aliases. All nine
-tools and resources use the authenticated vault; request parameters cannot change
-it. Conflicting URL and bearer credentials are rejected. `kb_peek` reports the
-active `vault`. History, locks and maintenance state are separate for each vault.
+`id`, absolute `path` and absolute `state` for each vault, with a `token`, a
+`credentials` list or both, so that every vault has at least one credential; it
+must include `personal`. Tokens must be distinct, URL-safe and at least 32
+bytes. Vault and state directories must not overlap, including through symlink
+aliases. All nine tools and resources use the authenticated vault; request
+parameters cannot change it. Conflicting URL and bearer credentials are
+rejected. `kb_peek` reports the active `vault`. History, locks and maintenance state are separate for each vault.
 
 A vault entry may also list `credentials`, each with a `token` and a `clearance` of `public`, `internal` or `confidential`. `secret` is not a clearance and fails startup. The `token` field and `MEMORIES_TOKEN` keep working and mean `internal`. All tokens are distinct across the registry. HTTP clearance comes only from the credential; `MEMORIES_CLEARANCE` is not read by the HTTP service. The store is bound to the clearance before any tool runs, so a connection cannot raise its own access.
+
+A credential may add `"private": true`. The server then accepts it only on a second loopback listener, opened when `MEMORIES_PRIVATE_PORT` is set to a port different from `MEMORIES_PORT`, and only as an `Authorization: Bearer` header. A path containing the token carries no authority there. On the main listener a private token gets the same 401 as an unknown token. Startup fails if any credential is private and `MEMORIES_PRIVATE_PORT` is unset. The public reverse proxy must forward only the main port.
 
 Legacy environment configuration still serves personal with its existing token.
 Rotating one registry token invalidates only clients using it. Stdio access uses
@@ -105,8 +109,8 @@ including independent connectors and filesystem access.
 
 - Paths are vault-relative and end in `.md`. Hidden paths, traversal, symlinks, non-regular files and notes larger than 2 MiB are rejected.
 - Read the note first and pass its SHA-256 as `expected_hash` when updating. An empty hash means create only. A conflict means fetch again and reconcile the change. `kb_edit` also checks the version it read internally.
-- A label never goes down through MCP, and no connection can write `secret`. `kb_write` is refused when the new content's level is above the clearance or below the current note's level, or when a hidden note holds the path. `kb_edit` follows the same rules for its result, and an edit that breaks the frontmatter is refused because the result would read as `secret`. Only the owner lowers a label, in Obsidian.
-- A hidden note answers like a missing path on every call except an attempt to create a note there: a write without a hash, or with the empty create-only hash, is refused, where on a free path it would create the note. A write that carries a hash gets the same conflict a missing path gives.
+- An edit, overwrite or restore through MCP never lowers a label, and no connection can write `secret`. `kb_write` is refused when the new content's level is above the clearance or below the current note's level, or when a hidden note holds the path. A connection can still remove a note it can see and write a new note with a lower label at the same path, which is the same limit as copying what it reads into a new note. `kb_edit` follows the same rules for its result, and an edit that breaks the frontmatter is refused because the result would read as `secret`. Only the owner lowers a label, in Obsidian.
+- A hidden note answers like a missing path on every call except an attempt to create a note there with content the connection may write: a write without a hash is refused, and a write with the empty create-only hash gets the usual conflict, where on a free path either would create the note. A write that carries a hash gets the same conflict a missing path gives. Content above the clearance or with an unreadable label is refused before the path is looked at, so that refusal is the same on every path.
 - `kb_history` is empty when the current note is hidden. Otherwise it runs newest to oldest and stops before the first saved version that is above the clearance or cannot be read, so a connection loses the history from before a path was raised above its clearance. `kb_restore` accepts only versions `kb_history` would list; the restored content then follows the `kb_write` rules.
 - Writes use a temporary file and atomic rename. Existing content is saved outside the synced vault before an MCP replacement or restoration.
 - Removal requires the exact last-read hash and saves the note before unlinking it. It removes one Markdown file, leaves its directory and history intact, and propagates through Sync. There is no bulk deletion or permanent purge tool. Use `kb_history` followed by `kb_restore(..., expected_hash: "")` to recreate a removed note without overwriting a newly created one.
@@ -126,10 +130,10 @@ Reports are kept per clearance: `maintenance.json` for `internal`, `maintenance.
 Maintenance does not merge or delete source notes. An unlinked note is not automatically obsolete, and a broken-link report needs context before repair. The connected AI client can use these reports to consolidate related findings and repair links while preserving sources and unique details. No independent model job or scheduled semantic rewriting is configured; the server does not wake ChatGPT.
 
 Maintenance uses the same validated private state directory as history. Stored
-reports and overview files reject symlinks and non-regular files, and each is
-limited to 64 MiB. Missing derived state can be regenerated. Corrupt or unsafe
-state produces an error; inspect it before replacing it, preserving private note
-history separately.
+reports reject symlinks and non-regular files, and each is limited to 64 MiB.
+Missing derived state can be regenerated. Corrupt or unsafe state produces an
+error; inspect it before replacing it, preserving private note history
+separately.
 
 ## Verification
 
@@ -143,5 +147,3 @@ pnpm test:compiled
 ```
 
 Tests use temporary vaults. Before activating or upgrading a deployment, also verify unauthenticated denial, authenticated tool discovery, search/fetch, a temporary-note edit, hash-checked removal, restoration after service restart, and synchronization in both directions. The [deployment guide](../deploy/README.md) covers service configuration and recovery.
-
-A credential may add `"private": true`. The server then accepts it only on a second loopback listener, opened when `MEMORIES_PRIVATE_PORT` is set to a port different from `MEMORIES_PORT`, and only as an `Authorization: Bearer` header. A path containing the token carries no authority there. On the main listener a private token gets the same 401 as an unknown token. Startup fails if any credential is private and `MEMORIES_PRIVATE_PORT` is unset. The public reverse proxy must forward only the main port.

@@ -203,8 +203,8 @@ clearance, and the private listener.
   version and everything older is closed to every connection. The files stay
   in private history, where only the operator can recover them by hand.
 - Versions saved before a label was raised in Obsidian stay restorable by
-  connections that could read them then, if the note is later deleted in
-  Obsidian without an MCP write in between.
+  connections that could read them then, if the note is later deleted,
+  renamed or moved in Obsidian without an MCP write in between.
 - `confidential` and `secret` notes are still plain files on the server host
   and in history. For `secret` notes the owner can additionally keep them off
   the server: an encryption plugin that stores a note as a non-Markdown file

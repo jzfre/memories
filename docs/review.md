@@ -45,6 +45,8 @@ is descriptive only. Per-note access would require policy enforcement across
 search results, counts, links, resources, history and writes, plus isolation from
 independent filesystem access. Editable frontmatter must not grant permissions.
 See the [note model and authorization proposal](note-model.md).
+Since version 0.3.0 `sensitivity` is enforced; see
+[sensitivity and agent authorization](note-model.md#sensitivity-and-agent-authorization).
 
 Use a small set of kinds with one matching template per kind. The reconciled editorial model is
 `note`, `project-description`, and `decision`; specialized headings and existing

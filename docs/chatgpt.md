@@ -16,7 +16,7 @@ Use the same ChatGPT account and workspace in which you want to use Memories. If
 | Authentication | **No authentication** |
 | Advanced OAuth settings | Leave unused |
 
-Obtain the private URL for your assigned vault from the server operator and keep it in private client settings. Copy it directly into the Server URL field. Do not paste it into a conversation, repository, note or screenshot; the repository contains no working secret.
+Obtain the private URL for your assigned vault from the server operator and keep it in private client settings. Copy it directly into the Server URL field. Do not paste it into a conversation, repository, note or screenshot; the repository contains no working secret. ChatGPT is a hosted model, so its connector gets a credential with clearance `internal` or `public`, never `confidential`.
 
 **No authentication** means ChatGPT adds no separate OAuth login or bearer header. Memories still authenticates the secret carried in the full URL. The plain `https://memories.example.com/mcp` address requires a bearer header and returns **401** without it. Memories does not implement OAuth. Select **Server URL** when the server uses Cloudflare Tunnel; the form's **Tunnel** option is for OpenAI Secure MCP Tunnel, a different connection method.
 
