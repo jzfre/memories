@@ -172,12 +172,17 @@ on it, in the periodic scan, and in its own writes.
   that is gone without one may have been raised first, and nothing shows
   what it last held, so its history is closed to every connection for as
   long as it is missing. A note created through MCP at such a path closes
-  the earlier versions for good; a create that fails takes that back.
+  the earlier versions for good; a create that fails takes back that
+  closure and nothing else.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing.
 - A scan that a fault of the host stops still records what it saw before
   the fault. A history or restore call looks at the note once and answers
   from that look.
+- A look reads which removal the record holds before it reads the note. A
+  note then found in place has come back from that removal, even if it is
+  deleted again before the record is written; a removal that follows the
+  look still accounts for the absence.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
