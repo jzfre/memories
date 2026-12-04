@@ -181,23 +181,29 @@ on it, in the periodic scan, and in its own writes.
   recorded meanwhile stays.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing. Until
-  the note is deleted the record says that the removal is under way. A look
-  that reads the note in that time has not seen it come back, so the removal
-  stands and the note stays restorable.
-- A scan that a fault of the host stops still records what it saw before
-  the fault. A history or restore call looks at the note once and answers
-  from that look.
-- A look reads which removal the record holds before it reads the note. A
-  note then found in place has come back from that removal, even if it is
-  deleted again before the record is written; a removal that follows the
-  look still accounts for the absence. A scan does this for each note,
-  right before it reads that note. If the record changes while the note is
-  being read, the note is read again.
-- A file in a note's place that the server cannot read (too large, not
-  UTF-8, not a regular file) still shows that the path is in use, so an
-  earlier removal no longer accounts for a later absence. Its label is
-  unknown and closes nothing. A fault of the host says nothing about the
-  path and records nothing.
+  the note is deleted the record says that the removal is under way, with the
+  hash of the note it removes. A look that reads that note in that time has
+  not seen it come back, so the removal stands and the note stays restorable.
+  Anything else found there has taken the note's place.
+- No removal is under way while the record is being written, because both hold
+  the write lock. A removal on record with the path in use at that moment was
+  therefore cut short before it deleted the note, or was followed by something
+  new, and no longer accounts for an absence. A removal that was cut short
+  after it deleted the note leaves the path empty and stands.
+- A scan that a fault of the host stops still records what it saw before the
+  fault. A history or restore call looks at the note once and answers from
+  that look.
+- A look reads which removal the record holds before it reads the note. A note
+  then found in place has come back from that removal, even if it is deleted
+  again before the record is written; a removal that follows the look still
+  accounts for the absence. A scan does this for each note, right before it
+  reads that note. If the record changes while the note is being read, the
+  note is read again, and what the earlier read saw is recorded too.
+- Anything in a note's place that the server cannot read as a note (a file too
+  large or not UTF-8, a folder, a symbolic link) still shows that the path is
+  in use, so an earlier removal no longer accounts for a later absence. Its
+  label is unknown and closes nothing. A fault of the host says nothing about
+  the path and records nothing.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.
@@ -304,6 +310,11 @@ clearance, and the private listener.
   writes the record, not the moment it read the note. If the owner lowers
   the label and a connection edits the note in between, the version saved by
   that edit is closed too. The operator reopens it as above.
+- A removal whose last record write failed stays on record as under way. A
+  look cannot tell the removed note from the same content put back afterwards,
+  so that removal stands until a look finds the path in use while it can write
+  the record. If the content is deleted again outside MCP before then, the
+  removal still accounts for the absence and the note stays restorable.
 - A note that was already missing when this version was installed has no
   record, so its history is closed, including a note removed through MCP
   before the upgrade.
