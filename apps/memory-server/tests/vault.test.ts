@@ -362,7 +362,7 @@ describe('history validation and conditional restoration', () => {
     await writeFile(file, JSON.stringify(saved));
     await expect(store.restore('Life.md', version)).rejects.toMatchObject({ code: 'NOTE_TOO_LARGE' });
     expect((await store.read('Life.md')).content).toBe('# Current');
-    expect(await readdir(join(state, 'history', key))).toEqual([`${version}.json`]);
+    expect((await readdir(join(state, 'history', key))).sort()).toEqual([`${version}.json`, 'seal.json']);
   });
 
   it('reports invalid history JSON without echoing its contents', async () => {

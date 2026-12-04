@@ -27,7 +27,11 @@ async function main() {
   // Derived reports must not prevent an otherwise healthy vault from serving.
   // Keep both startup and periodic failures local to their vault; tool calls still
   // return their errors so clients never mistake a failed scan for fresh results.
-  const refresh = () => Promise.all(vaults.map(vault => vault.maintenance.refresh().catch(() => {
+  const refresh = () => Promise.all(vaults.map(vault => vault.maintenance.refresh().then(() => {
+    // Connections are served without such files; only this line says that something is missing from their view.
+    const skipped = vault.maintenance.skipped;
+    if (skipped) process.stderr.write(`Maintenance for ${vault.id} skipped ${skipped} unreadable file${skipped === 1 ? '' : 's'}; run the maintenance command to list them\n`);
+  }, () => {
     process.stderr.write(`Maintenance failed for ${vault.id}; existing report retained if available\n`);
   })));
   const timer = setInterval(() => { void refresh(); }, interval * 1000);

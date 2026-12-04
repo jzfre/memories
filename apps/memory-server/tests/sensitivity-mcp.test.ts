@@ -32,6 +32,20 @@ it.each(CLEARANCES)('reveals nothing above %s on any tool or resource', async cl
   expect(client.getInstructions()).toContain(`up to "${clearance}"`);
 });
 
+it.each(CLEARANCES)('keeps every tool working for %s past files the server cannot read', async clearance => {
+  await writeFile(join(fx.vault, 'Large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  await writeFile(join(fx.vault, 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+  const client = await connect(clearance);
+  const results = [await client.callTool({ name: 'kb_peek', arguments: { topic: 'title' } }), await client.callTool({ name: 'search', arguments: { query: 'title' } }),
+    await client.callTool({ name: 'kb_maintenance', arguments: {} })];
+  for (const result of results) expect(result.isError).toBeFalsy();
+  expect(data(results[0])).toMatchObject({ noteCount: VISIBLE[clearance].length });
+  expect(data(results[2])).toMatchObject({ noteCount: VISIBLE[clearance].length });
+  const raw = JSON.stringify([results, await client.readResource({ uri: 'memories://overview' }),
+    await client.callTool({ name: 'fetch', arguments: { id: 'Large.md' } }), await client.callTool({ name: 'kb_history', arguments: { path: 'Binary.md' } })]);
+  for (const hidden of ['Large', 'Binary']) expect(raw).not.toContain(hidden);
+});
+
 it('answers a hidden note exactly like a missing one', async () => {
   const client = await connect('internal');
   const missing = await client.callTool({ name: 'fetch', arguments: { id: 'Missing.md' } });

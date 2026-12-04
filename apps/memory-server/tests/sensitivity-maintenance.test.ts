@@ -17,9 +17,9 @@ it.each(CLEARANCES)('reports %s as if only its visible notes existed', async cle
 });
 
 it('saves one report per clearance from one scan and no overview file', async () => {
-  const list = vi.spyOn(fx.store, 'list');
+  const scan = vi.spyOn(fx.store, 'scan');
   await fx.maintenance.refresh();
-  expect(list).toHaveBeenCalledTimes(1);
+  expect(scan).toHaveBeenCalledTimes(1);
   expect((await readdir(fx.state)).sort()).toEqual(['maintenance.confidential.json', 'maintenance.json', 'maintenance.public.json']);
   expect(JSON.parse(await readFile(join(fx.state, 'maintenance.json'), 'utf8')).clearance).toBe('internal');
 });
@@ -52,7 +52,21 @@ it('never serves a report saved by the previous version', async () => {
 it('gives the operator level counts and the notes whose label cannot be read', async () => {
   await writeFile(join(fx.vault, 'List.md'), '---\nsensitivity: [confidential]\n---\n# List');
   expect(await fx.maintenance.levels()).toEqual({
-    levels: { public: 1, internal: 2, confidential: 1, secret: 4 }, unreadableLabels: ['Broken.md', 'List.md', 'Typo.md'] });
+    levels: { public: 1, internal: 2, confidential: 1, secret: 4 }, unreadableLabels: ['Broken.md', 'List.md', 'Typo.md'], unreadableFiles: [] });
+});
+
+it('reports without the files it cannot read and names them only for the operator', async () => {
+  await writeFile(join(fx.vault, 'Large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  await writeFile(join(fx.vault, 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+  for (const clearance of CLEARANCES) {
+    const report = await fx.maintenance.view(clearance).refresh();
+    expect(Object.keys(report.hashes)).toEqual(VISIBLE[clearance]);
+    const raw = JSON.stringify([report, await fx.maintenance.view(clearance).overview()]);
+    for (const hidden of ['Large', 'Binary']) expect(raw).not.toContain(hidden);
+  }
+  expect(fx.maintenance.skipped).toBe(2);
+  expect(await fx.maintenance.levels()).toEqual({
+    levels: { public: 1, internal: 2, confidential: 1, secret: 3 }, unreadableLabels: ['Broken.md', 'Typo.md'], unreadableFiles: ['Binary.md', 'Large.md'] });
 });
 
 it('binds a view to one clearance', async () => {

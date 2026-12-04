@@ -3,8 +3,9 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
 import { markdownLinks, markdownTitle } from './markdown.js';
-import { allows, below, classify, levelOf, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
+import { allows, below, classify, levelOf, LEVELS, readFrontmatter, type Clearance, type Level } from './sensitivity.js';
 
 export type Note = {
   path: string;
@@ -31,6 +32,22 @@ export class VaultError extends Error {
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
 const MAX_HISTORY_BYTES = MAX_NOTE_BYTES * 6 + 1024;
 const VERSION_PATTERN = /^\d+-[a-f0-9-]{36}$/;
+// Beside a path's saved versions the server keeps what it has seen at that path since they were saved.
+// closed[L] = N: versions with a stamp up to N are closed to every clearance below L, because the path
+// was seen at level L after they were saved. removed: an MCP removal took the note away, so its absence
+// is accounted for. newest: the highest stamp given out, so stamps only go up whatever the clock does.
+const SEAL_FILE = 'seal.json';
+const MAX_SEAL_BYTES = 1024;
+const sealStamp = z.number().int().nonnegative().refine(Number.isSafeInteger);
+const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(),
+  closed: z.object({ internal: sealStamp.optional(), confidential: sealStamp.optional(), secret: sealStamp.optional() }).strict() }).strict();
+type Seal = z.infer<typeof sealSchema>;
+type Sealing = keyof Seal['closed'];
+/** The level at which seeing this content closes saved versions: a label that can be read and is above `public`. */
+function sealing(content: string): Sealing | undefined {
+  const { level, readable } = classify(content);
+  return readable && level !== 'public' ? level : undefined;
+}
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const hash = (content: string): string => createHash('sha256').update(content).digest('hex');
 const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -95,6 +112,10 @@ export async function checkedPath(base: string, path: string, createParents = fa
 }
 
 const notFound = () => new VaultError('NOT_FOUND', 'The note or version does not exist.');
+// Conditions of one file. Anything else (no file descriptors left, a failing disk) is a fault of the whole
+// scan and must stay loud, or a broken host would look like an empty vault.
+const unreadableFile = (error: unknown): boolean => error instanceof VaultError ||
+  ['ERR_ENCODING_INVALID_ENCODED_DATA', 'EACCES', 'EPERM'].some(code => hasCode(error, code));
 
 export async function readBounded(path: string, limit: number): Promise<{ content: string; modifiedAt: number }> {
   let handle;
@@ -256,28 +277,45 @@ export class VaultStore {
     throw new VaultError('VAULT_BUSY', 'Another process owns the vault write lock. Retry after it finishes; an ownerless lock requires operator inspection.');
   }
 
+  /** Every note that can be read, and the paths of the files that cannot (too large, not UTF-8, not a regular file, an unusable name). */
+  async scan(): Promise<{ notes: Note[]; unreadable: string[] }> {
+    const { notes, failed } = await this.walk();
+    return { notes, unreadable: failed.map(failure => failure.path) };
+  }
+
+  /** For a connection, a file that cannot be read is left out. Without a clearance this is the strict operator listing, which fails on one. */
   async list(clearance?: Clearance): Promise<Note[]> {
+    const { notes, failed } = await this.walk();
+    if (clearance !== undefined) return notes.filter(note => allows(clearance, note.sensitivity));
+    if (failed.length) throw failed[0]!.error;
+    return notes;
+  }
+
+  private async walk(): Promise<{ notes: Note[]; failed: { path: string; error: unknown }[] }> {
     const { vault } = await this.ready();
     const notes: Note[] = [];
-    const walk = async (prefix: string): Promise<void> => {
+    const failed: { path: string; error: unknown }[] = [];
+    const visit = async (prefix: string): Promise<void> => {
       const folder = await checkedPath(vault, prefix, false, true);
       const entries = await readdir(folder, { withFileTypes: true });
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (entry.name.startsWith('.') || CONTROL.test(entry.name) || entry.isSymbolicLink()) continue;
         const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) await walk(path);
+        if (entry.isDirectory()) await visit(path);
         else if (entry.isFile() && /\.md$/i.test(entry.name)) {
-          try {
-            const note = await this.read(path);
-            if (clearance === undefined || allows(clearance, note.sensitivity)) notes.push(note);
+          try { notes.push(await this.read(path)); }
+          catch (error) {
+            if (hasCode(error, 'NOT_FOUND')) continue; // gone since the folder was read
+            if (!unreadableFile(error)) throw error;
+            failed.push({ path, error });
           }
-          catch (error) { if (!hasCode(error, 'NOT_FOUND')) throw error; }
         }
       }
     };
-    await walk('');
-    return notes;
+    await visit('');
+    await this.witness(notes);
+    return { notes, failed };
   }
 
   async read(input: string, clearance?: Clearance): Promise<Note> {
@@ -337,11 +375,8 @@ export class VaultStore {
     if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) throw new VaultError('NOTE_TOO_LARGE', 'The note exceeds 2 MiB.');
     const refused = () => new VaultError('SENSITIVITY_REFUSED', 'The sensitivity label cannot be lowered, set above this connection’s clearance, or left unreadable.');
     // Decided by the content and the clearance alone, before the path is looked at, so it reveals nothing about the path.
-    let next: Level | undefined;
-    if (clearance !== undefined) {
-      next = classify(content).level;
-      if (!allows(clearance, next)) throw refused();
-    }
+    const next = classify(content).level;
+    if (clearance !== undefined && !allows(clearance, next)) throw refused();
     let old: Note | undefined;
     let hidden = false;
     try { old = await this.current(path); }
@@ -357,10 +392,11 @@ export class VaultStore {
       throw new VaultError('UNAVAILABLE_PATH', 'The operation could not be completed.');
     }
     this.checkExpected(old, expectedHash);
-    if (next !== undefined && old && below(next, old.sensitivity)) throw refused();
+    if (clearance !== undefined && old && below(next, old.sensitivity)) throw refused();
     const { vault } = await this.ready();
     const file = await checkedPath(vault, path, true);
     if (old) await this.backup(old);
+    else await this.closeUnaccounted(path);
     const temp = join(dirname(file), `.memories-${randomUUID()}.tmp`);
     const handle = await open(temp, 'wx', 0o600);
     try {
@@ -373,7 +409,11 @@ export class VaultStore {
       this.checkExpected(await this.current(path), old?.hash ?? '');
       await rename(temp, file);
     } finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
-    return this.read(path);
+    const written = await this.read(path);
+    // The note is in place: a label raised by this write closes the saved versions exactly as seeing it in a scan
+    // would, and a removal no longer accounts for an absence. The write is done, so a failure is left to the next scan.
+    await this.recordSeen(path, sealing(content)).catch(() => undefined);
+    return written;
   }
 
   async remove(input: string, expectedHash?: string, clearance?: Clearance): Promise<void> {
@@ -386,6 +426,9 @@ export class VaultStore {
       const file = await checkedPath(vault, path);
       this.checkExpected(await this.current(path), old.hash);
       await unlink(file);
+      // Recorded only after the note is gone: a crash in between leaves the absence unaccounted for, which closes the history.
+      const found = await this.sealOf(path);
+      if (found) await this.saveSeal(path, { ...found.seal, removed: true });
     });
   }
 
@@ -394,19 +437,118 @@ export class VaultStore {
     return checkedPath(state, `history/${hash(path)}`, create, true);
   }
 
-  private async backup(note: Note): Promise<void> {
-    const dir = await this.historyDirectory(note.path, true);
-    const createdAt = Date.now();
-    const version = `${createdAt}-${randomUUID()}`;
-    const saved: SavedVersion = { path: note.path, content: note.content, hash: note.hash, version, createdAt };
-    const temp = join(dir, `.${version}.tmp`);
+  private async saveJson(dir: string, name: string, value: unknown): Promise<void> {
+    const temp = join(dir, `.${name}.${randomUUID()}.tmp`);
     const handle = await open(temp, 'wx', 0o600);
     try {
-      try { await handle.writeFile(JSON.stringify(saved), 'utf8'); await handle.sync(); }
+      try { await handle.writeFile(JSON.stringify(value), 'utf8'); await handle.sync(); }
       finally { await handle.close(); }
-      await rename(temp, join(dir, `${version}.json`));
+      await rename(temp, join(dir, name));
     }
     finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+  }
+
+  private async backup(note: Note): Promise<void> {
+    const dir = await this.historyDirectory(note.path, true);
+    const { seal } = (await this.sealOf(note.path))!;
+    const createdAt = Math.max(Date.now(), seal.newest + 1);
+    const level = sealing(note.content);
+    // The record is saved before the version: after a crash it may run ahead of the versions, never behind them.
+    await this.saveSeal(note.path, { newest: createdAt, removed: false, closed: level ? { ...seal.closed, [level]: createdAt } : seal.closed });
+    const version = `${createdAt}-${randomUUID()}`;
+    const saved: SavedVersion = { path: note.path, content: note.content, hash: note.hash, version, createdAt };
+    await this.saveJson(dir, `${version}.json`, saved);
+  }
+
+  private async loadSeal(path: string): Promise<Seal | undefined> {
+    const dir = await this.historyDirectory(path);
+    let content: string;
+    try { content = (await readBounded(await checkedPath(dir, SEAL_FILE), MAX_SEAL_BYTES)).content; }
+    catch (error) { if (hasCode(error, 'NOT_FOUND')) return undefined; throw error; }
+    try { return sealSchema.parse(JSON.parse(content)); }
+    catch { throw new VaultError('INVALID_SEAL', 'The history record cannot be read.'); }
+  }
+
+  private async saveSeal(path: string, seal: Seal): Promise<void> {
+    await this.saveJson(await this.historyDirectory(path, true), SEAL_FILE, seal);
+  }
+
+  /** Stamps of the saved versions, or undefined when the path has no history directory. */
+  private async stamps(path: string): Promise<number[] | undefined> {
+    let files: string[];
+    try { files = await readdir(await this.historyDirectory(path)); }
+    catch (error) { if (hasCode(error, 'ENOENT')) return undefined; throw error; }
+    return files.filter(file => file.endsWith('.json') && VERSION_PATTERN.test(file.slice(0, -5)))
+      .map(file => Number(file.slice(0, file.indexOf('-')))).filter(Number.isSafeInteger);
+  }
+
+  // With the write lock held. Undefined when the path has no saved versions and so nothing to record.
+  private async sealOf(path: string): Promise<{ seal: Seal; unsaved: boolean } | undefined> {
+    let damaged = false;
+    try {
+      const seal = await this.loadSeal(path);
+      if (seal) return { seal, unsaved: false };
+    } catch (error) {
+      if (!hasCode(error, 'INVALID_SEAL')) throw error;
+      damaged = true;
+    }
+    const stamps = await this.stamps(path);
+    if (!stamps) return undefined;
+    const newest = stamps.reduce((highest, stamp) => Math.max(highest, stamp), 0);
+    // Versions without a record were saved by an earlier build and stay as open as their labels allow.
+    // A record that cannot be read closes them all: nothing else is safe to assume.
+    return { seal: { newest, removed: false, closed: damaged ? { secret: newest } : {} }, unsaved: true };
+  }
+
+  // With the write lock held: the note at this path was seen, with a label that closes at `level` (if any).
+  private async recordSeen(path: string, level: Sealing | undefined): Promise<void> {
+    const found = await this.sealOf(path);
+    if (!found) return;
+    const { seal, unsaved } = found;
+    const close = level !== undefined && (seal.closed[level] ?? -1) < seal.newest;
+    // A removal accounts for an absence only until the note is seen in place again.
+    const back = seal.removed && await this.current(path).then(note => note !== undefined, () => true);
+    if (!unsaved && !close && !back) return;
+    await this.saveSeal(path, { newest: seal.newest, removed: seal.removed && !back,
+      closed: close ? { ...seal.closed, [level]: seal.newest } : seal.closed });
+  }
+
+  // With the write lock held: a note is about to be created where saved versions exist. An MCP removal
+  // accounts for the gap. Otherwise the note left outside MCP, nothing shows what it last held, and every
+  // saved version is closed for good, before the new note can make the path look ordinary again.
+  private async closeUnaccounted(path: string): Promise<void> {
+    const found = await this.sealOf(path);
+    if (!found || found.seal.removed) return;
+    const { seal } = found;
+    await this.saveSeal(path, { ...seal, closed: { ...seal.closed, secret: seal.newest } });
+  }
+
+  // Without the lock: whether seeing this note adds anything to the record of a path that has saved versions.
+  private async sealDue(note: Note): Promise<boolean> {
+    let seal: Seal | undefined;
+    try { seal = await this.loadSeal(note.path); }
+    catch { return true; } // settled under the lock, where a damaged record is rebuilt closed
+    if (!seal) return true;
+    const level = sealing(note.content);
+    return seal.removed || (level !== undefined && (seal.closed[level] ?? -1) < seal.newest);
+  }
+
+  // Every look at a note is evidence about its saved versions. Most looks add nothing, so the write lock is
+  // taken only when a record is due. A record that cannot be saved now is left to the next look and must not
+  // fail this one: while a path's record cannot be read, that path's history is closed anyway.
+  private async witness(notes: Note[]): Promise<void> {
+    const { state } = await this.ready();
+    let saved: Set<string>;
+    try { saved = new Set(await readdir(await checkedPath(state, 'history', false, true))); }
+    catch (error) { if (hasCode(error, 'ENOENT')) return; throw error; }
+    const due: Note[] = [];
+    for (const note of notes) if (saved.has(hash(note.path)) && await this.sealDue(note)) due.push(note);
+    if (!due.length) return;
+    try {
+      await this.serialized(async () => {
+        for (const note of due) await this.recordSeen(note.path, sealing(note.content)).catch(() => undefined);
+      });
+    } catch (error) { if (!hasCode(error, 'VAULT_BUSY')) throw error; }
   }
 
   private async loadVersion(path: string, version: string): Promise<SavedVersion> {
@@ -438,7 +580,8 @@ export class VaultStore {
     return versions.sort((a, b) => b.createdAt - a.createdAt || b.version.localeCompare(a.version));
   }
 
-  // Saved versions hold full content, so a connection sees them only back to the newest one above its clearance.
+  // Saved versions hold full content, so a connection sees them only back to the newest one above its clearance,
+  // and never one saved before the path was seen above its clearance.
   // Nothing that depends on what is stored may make this fail: any problem closes the walk like a hidden version.
   private async visibleVersions(path: string, clearance: Clearance, until?: string): Promise<SavedVersion[]> {
     const visible: SavedVersion[] = [];
@@ -446,12 +589,17 @@ export class VaultStore {
       // Anything at the path that exists but cannot be read counts as a hidden current note.
       const current = await this.current(path);
       if (current && !allows(clearance, current.sensitivity)) return [];
+      const seal = await this.loadSeal(path);
+      // Gone, and not through an MCP removal: the label may have been raised first, and nothing shows what the note last held.
+      if (!current && !seal?.removed) return [];
+      const cutoff = Math.max(-1, ...LEVELS.filter(level => level !== 'public' && !allows(clearance, level))
+        .map(level => seal?.closed[level as Sealing] ?? -1));
       let files: string[];
       try { files = await readdir(await this.historyDirectory(path)); }
       catch (error) { if (hasCode(error, 'ENOENT')) return []; throw error; }
       const names: string[] = [];
       for (const file of files) {
-        if (!file.endsWith('.json')) continue;
+        if (!file.endsWith('.json') || file === SEAL_FILE) continue;
         const name = file.slice(0, -5);
         if (!VERSION_PATTERN.test(name)) return [];
         names.push(name);
@@ -459,6 +607,7 @@ export class VaultStore {
       const stamp = (name: string) => Number(name.slice(0, name.indexOf('-')));
       names.sort((a, b) => stamp(b) - stamp(a) || b.localeCompare(a));
       for (const name of names) {
+        if (stamp(name) <= cutoff) break;
         const saved = await this.loadVersion(path, name);
         if (saved.createdAt !== stamp(name) || !allows(clearance, classify(saved.content).level)) break;
         visible.push(saved);
@@ -470,6 +619,11 @@ export class VaultStore {
 
   async history(input: string, clearance?: Clearance): Promise<HistoryEntry[]> {
     const path = notePath(input);
+    if (clearance !== undefined) {
+      // Asking about a path is also a look at its note. It must never change the answer, so a failure is left to the next scan.
+      const current = await this.current(path).catch(() => undefined);
+      if (current) await this.witness([current]).catch(() => undefined);
+    }
     const versions = clearance === undefined ? await this.versions(path) : await this.visibleVersions(path, clearance);
     return versions.map(({ version, hash: contentHash, createdAt }) => ({ version, hash: contentHash, createdAt }));
   }
@@ -479,6 +633,8 @@ export class VaultStore {
     return this.serialized(async () => {
       if (clearance === undefined) return this.writeUnlocked(path, (await this.loadVersion(path, version)).content, expectedHash);
       if (!VERSION_PATTERN.test(version)) throw new VaultError('INVALID_VERSION', 'Invalid history version.');
+      const current = await this.current(path).catch(() => undefined);
+      if (current) await this.recordSeen(path, sealing(current.content)).catch(() => undefined);
       const saved = (await this.visibleVersions(path, clearance, version)).find(candidate => candidate.version === version);
       if (!saved) throw notFound();
       return this.writeUnlocked(path, saved.content, expectedHash, clearance);

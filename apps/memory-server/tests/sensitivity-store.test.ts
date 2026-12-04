@@ -47,6 +47,28 @@ describe('reading by clearance', () => {
     await expect(fx.store.read('Area/Secret.md/x.md')).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   });
 
+  it.each(CLEARANCES)('lists and searches for %s past files the server cannot read', async clearance => {
+    await writeFile(join(fx.vault, 'Large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+    await writeFile(join(fx.vault, 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+    await writeFile(join(fx.vault, 'Back\\slash.md'), '# Odd name');
+    const scope = new VaultScope(fx.store, clearance);
+    expect((await scope.list()).map(note => note.path)).toEqual(VISIBLE[clearance]);
+    expect((await scope.search('title', 50)).map(hit => hit.path)).toEqual(VISIBLE[clearance]);
+    const raw = JSON.stringify([await scope.list(), await scope.search('name', 50), await scope.search('Large', 50)]);
+    for (const hidden of ['Large', 'Binary', 'slash', 'Odd name']) expect(raw).not.toContain(hidden);
+  });
+
+  it('names the files it cannot read in the operator scan and still fails the strict operator listing', async () => {
+    await writeFile(join(fx.vault, 'Large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+    await writeFile(join(fx.vault, 'Area', 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
+    const scan = await fx.store.scan();
+    expect(scan.unreadable).toEqual(['Area/Binary.md', 'Large.md']);
+    expect(scan.notes.map(note => note.path)).toEqual(Object.keys(NOTES));
+    await expect(fx.store.list()).rejects.toMatchObject({ code: 'ERR_ENCODING_INVALID_ENCODED_DATA' });
+    await unlink(join(fx.vault, 'Area', 'Binary.md'));
+    await expect(fx.store.list()).rejects.toMatchObject({ code: 'NOTE_TOO_LARGE' });
+  });
+
   it('keeps unscoped store access complete for maintenance and the operator', async () => {
     expect((await fx.store.list()).map(note => [note.path, note.sensitivity])).toEqual([
       ['Area/Confidential.md', 'confidential'], ['Area/Secret.md', 'secret'], ['Broken.md', 'secret'],
@@ -239,9 +261,9 @@ describe('history by clearance', () => {
     }
   });
 
-  it('closes older versions when a raised note is edited once before it is renamed', async () => {
+  it('closes older versions when a raised note is renamed, whether or not it was edited through MCP first', async () => {
     const internal = new VaultScope(fx.store, 'internal'), confidential = new VaultScope(fx.store, 'confidential');
-    const cutOver = async (path: string, edit: boolean) => {
+    for (const [path, edit] of [['Edited.md', true], ['Untouched.md', false]] as const) {
       await save(path, '# Plan\nold');                                        // written unlabelled
       await save(path, '# Plan\nnewer');                                      // saves the unlabelled version
       await writeFile(join(fx.vault, path), text('confidential', '# Plan\nraised'));   // the owner raises it in Obsidian
@@ -251,14 +273,9 @@ describe('history by clearance', () => {
       }
       const old = (await fx.store.history(path)).at(-1)!;
       await rename(join(fx.vault, path), join(fx.vault, `Moved ${path}`));    // the owner renames it in Obsidian
-      return old;
-    };
-    const closed = await cutOver('Closed.md', true);
-    expect(await internal.history('Closed.md')).toEqual([]);
-    await expect(internal.restore('Closed.md', closed.version, '')).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    // Known limit: without that edit, the rename re-opens the version saved before the label was raised.
-    const open = await cutOver('Open.md', false);
-    expect(await internal.history('Open.md')).toContainEqual(open);
+      expect(await internal.history(path)).toEqual([]);
+      await expect(internal.restore(path, old.version, '')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    }
   });
   const historyDir = (path: string) => join(fx.state, 'history', createHash('sha256').update(path).digest('hex'));
   const versionFiles = async (path: string) => (await readdir(historyDir(path))).filter(file => file.endsWith('.json')).sort();

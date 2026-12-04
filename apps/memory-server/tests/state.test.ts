@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Maintenance } from '../src/state.js';
 import { VaultStore } from '../src/vault.js';
 
@@ -136,15 +136,29 @@ test('navigation stays outside the vault and excludes note bodies', async () => 
   expect((await store.list()).map(note => note.path)).toEqual(['Life.md']);
 });
 
+test('a scan leaves out a file it cannot read and reports it as deleted until it can be read again', async () => {
+  await writeFile(join(vault, 'Life.md'), '# Life\nBefore.');
+  await writeFile(join(vault, 'Grows.md'), '# Grows');
+  await maintenance.refresh();
+  await writeFile(join(vault, 'Grows.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+
+  expect(await maintenance.refresh()).toMatchObject({ noteCount: 1, changed: [], deleted: ['Grows.md'] });
+  expect(maintenance.skipped).toBe(1);
+
+  await writeFile(join(vault, 'Grows.md'), '# Grows again');
+  expect(await maintenance.refresh()).toMatchObject({ noteCount: 2, changed: ['Grows.md'], deleted: [] });
+  expect(maintenance.skipped).toBe(0);
+});
+
 test('a failed scan keeps the last good snapshot and does not block a later refresh', async () => {
   await writeFile(join(vault, 'Life.md'), '# Life\nBefore.');
   const previous = await maintenance.refresh();
-  await writeFile(join(vault, 'Too large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  const list = vi.spyOn(store, 'scan').mockRejectedValueOnce(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
 
-  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'NOTE_TOO_LARGE' });
+  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'EMFILE' });
 
+  list.mockRestore();
   expect(await savedReport()).toEqual(previous);
-  await unlink(join(vault, 'Too large.md'));
   await writeFile(join(vault, 'Life.md'), '# Life\nRecovered.');
   expect((await maintenance.refresh()).changed).toEqual(['Life.md']);
 });

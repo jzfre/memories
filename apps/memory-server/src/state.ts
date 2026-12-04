@@ -19,7 +19,7 @@ const reportSchema = z.object({
   noteCount: z.number().int().nonnegative(),
 }).passthrough();
 export type Report = MaintenanceReport & { clearance: Clearance; checkedAt: string; noteCount: number };
-export type LevelReport = { levels: Record<Level, number>; unreadableLabels: string[] };
+export type LevelReport = { levels: Record<Level, number>; unreadableLabels: string[]; unreadableFiles: string[] };
 export interface MaintenanceView { refresh(): Promise<Report>; status(visible: Note[]): Promise<Report>; overview(): Promise<string> }
 const reportName = (clearance: Clearance) => clearance === 'internal' ? 'maintenance.json' : `maintenance.${clearance}.json`;
 /** The saved report as if only these notes existed; the saved snapshot may predate a label change. */
@@ -44,6 +44,8 @@ const MAX_STATE_BYTES = 64 * 1024 * 1024;
 
 export class Maintenance {
   private pending?: Promise<Record<Clearance, Report>>;
+  /** Files the latest scan left out because they could not be read. For the operator's log only; no report carries it. */
+  skipped = 0;
   constructor(readonly store: VaultStore, readonly stateDir: string) {
     if (resolve(stateDir) !== store.stateDir) {
       throw new VaultError('INVALID_STATE_DIR', 'Maintenance and history must use the same private state directory.');
@@ -98,7 +100,7 @@ export class Maintenance {
   private async run() {
     const previous = {} as Record<Clearance, Report | undefined>;
     for (const clearance of CLEARANCES) previous[clearance] = await this.readReport(clearance);
-    const notes = await this.store.list();
+    const { notes, unreadable } = await this.store.scan();
     const checkedAt = new Date().toISOString();
     const reports = {} as Record<Clearance, Report>;
     const files: [string, string][] = [];
@@ -112,6 +114,7 @@ export class Maintenance {
       throw new VaultError('STATE_TOO_LARGE', 'The maintenance report exceeds 64 MiB.');
     }
     for (const [name, json] of files) await this.save(name, json);
+    this.skipped = unreadable.length;
     return reports;
   }
 
@@ -129,10 +132,10 @@ export class Maintenance {
 
   /** Operator only: never handed to MCP code. */
   async levels(): Promise<LevelReport> {
-    const notes = await this.store.list();
+    const { notes, unreadable } = await this.store.scan();
     const levels = Object.fromEntries(LEVELS.map(level => [level, 0])) as Record<Level, number>;
     for (const note of notes) levels[note.sensitivity]++;
     const unreadableLabels = notes.filter(note => !classify(note.content).readable).map(note => note.path).sort();
-    return { levels, unreadableLabels };
+    return { levels, unreadableLabels, unreadableFiles: unreadable.sort() };
   }
 }

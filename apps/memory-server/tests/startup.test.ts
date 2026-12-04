@@ -77,14 +77,13 @@ async function call(url: string, token: string, name: string, args: Record<strin
   return (await response.json() as any).result;
 }
 
-it.each(['oversized note', 'corrupt report'])('keeps healthy vaults serving when startup maintenance encounters a %s', async fault => {
+it('keeps healthy vaults serving when startup maintenance encounters a corrupt report', async () => {
   const { dir, config, entries } = await fixture();
   const work = entries[1]!;
   const store = new VaultStore(work.path, work.state);
   await new Maintenance(store, work.state).refresh();
   const reportPath = join(work.state, 'maintenance.json');
-  if (fault === 'oversized note') await writeFile(join(work.path, 'Too large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
-  else await writeFile(reportPath, 'invalid private report body');
+  await writeFile(reportPath, 'invalid private report body');
   const previousReport = await readFile(reportPath, 'utf8');
   const running = await start(config);
   await waitFor(running.child, () => running.stderr().includes('Maintenance failed for work;'));
@@ -100,6 +99,24 @@ it.each(['oversized note', 'corrupt report'])('keeps healthy vaults serving when
   expect(running.stderr()).not.toContain(dir);
   expect(running.stderr()).not.toContain('invalid private report body');
   expect(running.stderr()).not.toContain(work.token);
+  running.child.kill('SIGTERM');
+  expect(await running.exited).toBe(0);
+}, 10_000);
+
+it('serves a vault past a file it cannot read and says so in the service log without naming it', async () => {
+  const { dir, config, entries } = await fixture();
+  const work = entries[1]!;
+  await writeFile(join(work.path, 'Too large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  const running = await start(config);
+  await waitFor(running.child, () => running.stderr().includes('Maintenance for work skipped 1 unreadable file'));
+
+  const report = await call(running.url, work.token, 'kb_maintenance', {});
+  expect(report.isError).not.toBe(true);
+  expect(JSON.parse(report.content[0].text)).toMatchObject({ noteCount: 1 });
+  expect(JSON.parse((await call(running.url, work.token, 'kb_peek', {})).content[0].text)).toMatchObject({ noteCount: 1 });
+  expect(running.stderr()).not.toContain('Maintenance for personal skipped');
+  expect(running.stderr()).not.toContain('Too large');
+  expect(running.stderr()).not.toContain(dir);
   running.child.kill('SIGTERM');
   expect(await running.exited).toBe(0);
 }, 10_000);
@@ -123,8 +140,9 @@ it('prints level counts and unreadable labels from the maintenance command and r
   await writeFile(join(vault.path, 'Conf.md'), '---\nsensitivity: confidential\n---\n# Conf');
   const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--import', 'tsx', main, ...args],
     { env: { ...baseEnv(), MEMORIES_CONFIG: '', MEMORIES_VAULT: vault.path, MEMORIES_STATE: vault.state, ...env }, encoding: 'utf8', timeout: 10_000 });
+  await writeFile(join(vault.path, 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
   expect(JSON.parse(run(['--maintenance']).stdout)).toMatchObject({ clearance: 'internal', noteCount: 1,
-    levels: { public: 0, internal: 1, confidential: 1, secret: 1 }, unreadableLabels: ['Typo.md'] });
+    levels: { public: 0, internal: 1, confidential: 1, secret: 1 }, unreadableLabels: ['Typo.md'], unreadableFiles: ['Binary.md'] });
   expect(JSON.parse(run(['--maintenance'], { MEMORIES_CLEARANCE: 'confidential' }).stdout).noteCount).toBe(2);
   for (const mode of ['--maintenance', '--stdio']) {
     const bad = run([mode], { MEMORIES_CLEARANCE: 'secret' });
