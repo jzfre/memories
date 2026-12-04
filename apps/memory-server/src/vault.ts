@@ -335,6 +335,13 @@ export class VaultStore {
 
   private async writeUnlocked(path: string, content: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
     if (Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) throw new VaultError('NOTE_TOO_LARGE', 'The note exceeds 2 MiB.');
+    const refused = () => new VaultError('SENSITIVITY_REFUSED', 'The sensitivity label cannot be lowered, set above this connection’s clearance, or left unreadable.');
+    // Decided by the content and the clearance alone, before the path is looked at, so it reveals nothing about the path.
+    let next: Level | undefined;
+    if (clearance !== undefined) {
+      next = classify(content).level;
+      if (!allows(clearance, next)) throw refused();
+    }
     let old: Note | undefined;
     let hidden = false;
     try { old = await this.current(path); }
@@ -350,12 +357,7 @@ export class VaultStore {
       throw new VaultError('UNAVAILABLE_PATH', 'The operation could not be completed.');
     }
     this.checkExpected(old, expectedHash);
-    if (clearance !== undefined) {
-      const next = classify(content).level;
-      if (!allows(clearance, next) || (old && below(next, old.sensitivity))) {
-        throw new VaultError('SENSITIVITY_REFUSED', 'The sensitivity label cannot be lowered, set above this connection’s clearance, or left unreadable.');
-      }
-    }
+    if (next !== undefined && old && below(next, old.sensitivity)) throw refused();
     const { vault } = await this.ready();
     const file = await checkedPath(vault, path, true);
     if (old) await this.backup(old);

@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { CLEARANCES, LEVELS, allows, below, classify, parseClearance, readFrontmatter } from '../src/sensitivity.js';
+import { expect, it, vi } from 'vitest';
+import { CLEARANCES, LEVELS, allows, below, classify, parseClearance, readFrontmatter, type Clearance } from '../src/sensitivity.js';
 
 it.each([
   ['# No frontmatter', 'internal', true],
@@ -27,8 +27,35 @@ it.each([
   ['---', 'secret', false],
   ['---\n', 'secret', false],
   ['--- \t', 'secret', false],
+  // A block that does not start on the first line fails closed.
+  ['\n---\nsensitivity: secret\n---\n# x', 'secret', false],
+  ['\n\r\n \n---\nsensitivity: public\n---\n# x', 'secret', false],
+  [' ---\nsensitivity: public\n---\n# x', 'secret', false],
+  ['﻿﻿---\nsensitivity: public\n---\n# x', 'secret', false],
+  ['​---\nsensitivity: public\n---\n# x', 'secret', false],
+  ['\n---\n# never closed', 'secret', false],
+  ['﻿---', 'secret', false],
+  ['----\nsensitivity: secret\n----\n# Four dashes', 'internal', true],
+  ['\n# Text\n---\nsensitivity: secret\n---\n', 'internal', true],
+  ['', 'internal', true],
+  // YAML that parses only with a warning, and a key repeated in another spelling.
+  ['---\nsensitivity: !custom public\n---\n', 'secret', false],
+  ['---\n"sensitivity ": secret\n---\n', 'secret', true],
+  ['---\n"sensitivity ": public\nsensitivity: public\n---\n', 'secret', false],
 ])('classifies %j as %s', (content, level, readable) => {
   expect(classify(content)).toEqual({ level, readable });
+});
+
+it('reads YAML with a warning as unreadable without printing anything', () => {
+  const emitted = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(readFrontmatter('---\nsensitivity: !custom public\n---\n# Body')).toEqual({ data: {}, body: '# Body', readable: false });
+    expect(emitted).not.toHaveBeenCalled();
+    expect(warned).not.toHaveBeenCalled();
+  } finally { emitted.mockRestore(); warned.mockRestore(); }
+  expect(readFrontmatter('---\ntitle: "Quoted: title"\ntags: [one, two]\ncreated: 2026-01-02\nsensitivity: \'public\'\n---\n# Body')).toEqual({
+    data: { title: 'Quoted: title', tags: ['one', 'two'], created: '2026-01-02', sensitivity: 'public' }, body: '# Body', readable: true });
 });
 
 it('separates metadata from the body and keeps a BOM out of both', () => {
@@ -44,6 +71,7 @@ it('orders the levels, never clears secret, and parses a clearance strictly', ()
   expect([allows('public', 'public'), allows('public', 'internal'), allows('internal', 'confidential'), allows('confidential', 'confidential')])
     .toEqual([true, false, false, true]);
   for (const clearance of CLEARANCES) expect(allows(clearance, 'secret')).toBe(false);
+  expect(allows('secret' as Clearance, 'secret')).toBe(false);
   expect([below('public', 'internal'), below('internal', 'internal'), below('secret', 'confidential')]).toEqual([true, false, false]);
   expect(parseClearance(undefined)).toBe('internal');
   for (const clearance of CLEARANCES) expect(parseClearance(clearance)).toBe(clearance);

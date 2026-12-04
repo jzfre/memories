@@ -20,7 +20,7 @@ const reportSchema = z.object({
 }).passthrough();
 export type Report = MaintenanceReport & { clearance: Clearance; checkedAt: string; noteCount: number };
 export type LevelReport = { levels: Record<Level, number>; unreadableLabels: string[] };
-export interface MaintenanceView { refresh(): Promise<Report>; status(visible?: Note[]): Promise<Report>; overview(): Promise<string> }
+export interface MaintenanceView { refresh(): Promise<Report>; status(visible: Note[]): Promise<Report>; overview(): Promise<string> }
 const reportName = (clearance: Clearance) => clearance === 'internal' ? 'maintenance.json' : `maintenance.${clearance}.json`;
 /** The saved report as if only these notes existed; the saved snapshot may predate a label change. */
 function restrict(report: Report, visible: Note[]): Report {

@@ -58,7 +58,9 @@ it('gives the operator level counts and the notes whose label cannot be read', a
 it('binds a view to one clearance', async () => {
   const view = fx.maintenance.view('public');
   expect((await view.refresh()).clearance).toBe('public');
-  expect((await view.status()).noteCount).toBe(1);
+  expect((await view.status(await fx.store.list('public'))).noteCount).toBe(1);
+  // @ts-expect-error The connection's view always restricts the saved report to the notes it can see.
+  void (() => view.status());
   expect(await view.overview()).toContain('Public.md');
 });
 

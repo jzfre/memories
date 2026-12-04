@@ -10,6 +10,11 @@ import { VaultStore } from '../src/vault.js';
 import { Maintenance } from '../src/state.js';
 
 const cleanup: (() => Promise<unknown>)[] = [];
+/** The shell's environment without the settings a test must choose for itself. */
+function baseEnv(): NodeJS.ProcessEnv {
+  const { MEMORIES_CLEARANCE: _clearance, MEMORIES_VAULT_ID: _vault, MEMORIES_PRIVATE_PORT: _private, ...env } = process.env;
+  return env;
+}
 afterEach(async () => { for (const fn of cleanup.reverse()) await fn(); cleanup.length = 0; });
 
 async function fixture() {
@@ -40,7 +45,7 @@ async function freePort() {
 async function start(config: string, env: Record<string, string> = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
-    env: { ...process.env, MEMORIES_CONFIG: config, MEMORIES_PORT: String(port), MEMORIES_MAINTENANCE_SECONDS: '900', ...env },
+    env: { ...baseEnv(), MEMORIES_CONFIG: config, MEMORIES_PORT: String(port), MEMORIES_MAINTENANCE_SECONDS: '900', ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
@@ -117,7 +122,7 @@ it('prints level counts and unreadable labels from the maintenance command and r
   await writeFile(join(vault.path, 'Typo.md'), '---\nsensitivity: confidental\n---\n# Typo');
   await writeFile(join(vault.path, 'Conf.md'), '---\nsensitivity: confidential\n---\n# Conf');
   const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--import', 'tsx', main, ...args],
-    { env: { ...process.env, MEMORIES_CONFIG: '', MEMORIES_VAULT: vault.path, MEMORIES_STATE: vault.state, ...env }, encoding: 'utf8', timeout: 10_000 });
+    { env: { ...baseEnv(), MEMORIES_CONFIG: '', MEMORIES_VAULT: vault.path, MEMORIES_STATE: vault.state, ...env }, encoding: 'utf8', timeout: 10_000 });
   expect(JSON.parse(run(['--maintenance']).stdout)).toMatchObject({ clearance: 'internal', noteCount: 1,
     levels: { public: 0, internal: 1, confidential: 1, secret: 1 }, unreadableLabels: ['Typo.md'] });
   expect(JSON.parse(run(['--maintenance'], { MEMORIES_CLEARANCE: 'confidential' }).stdout).noteCount).toBe(2);

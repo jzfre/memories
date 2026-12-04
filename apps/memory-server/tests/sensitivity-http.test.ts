@@ -38,12 +38,23 @@ it('gives each credential its clearance on every tool, by header and by capabili
 });
 
 it.each([
-  ['a secret clearance', { credentials: [{ token: token('x'), clearance: 'secret' }] }],
-  ['an unknown clearance', { credentials: [{ token: token('x'), clearance: 'admin' }] }],
-  ['an unknown credential field', { credentials: [{ token: token('x'), clearance: 'internal', scope: 'all' }] }],
-  ['a credential repeating the legacy token', { credentials: [{ token: token('legacy'), clearance: 'public' }] }],
-])('rejects a registry with %s', async (_name, extra) => {
-  await expect(loadVaults({ MEMORIES_CONFIG: await registry(extra) })).rejects.toThrow();
+  ['a secret clearance', { credentials: [{ token: token('x'), clearance: 'secret' }] }, 'Invalid Memories vault configuration'],
+  ['an unknown clearance', { credentials: [{ token: token('x'), clearance: 'admin' }] }, 'Invalid Memories vault configuration'],
+  ['an unknown credential field', { credentials: [{ token: token('x'), clearance: 'internal', scope: 'all' }] }, 'Invalid Memories vault configuration'],
+  ['a credential repeating the legacy token', { credentials: [{ token: token('legacy'), clearance: 'public' }] }, 'Each vault must have a distinct credential'],
+])('rejects a registry with %s', async (_name, extra, message) => {
+  await expect(loadVaults({ MEMORIES_CONFIG: await registry(extra) })).rejects.toThrow(message);
+});
+
+it('refuses the bearer of one credential on the capability path of another', async () => {
+  const vaults = await loadVaults({ MEMORIES_CONFIG: await registry() });
+  const running = await startHttp({ vaults, port: 0, capabilityUrl: true });
+  cleanup.push(running.close);
+  const response = await fetch(`${new URL(running.url).origin}/${token('public')}/mcp`, {
+    method: 'POST', headers: { authorization: `Bearer ${token('confidential')}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'kb_peek', arguments: {} } }),
+  });
+  expect({ status: response.status, body: await response.text() }).toEqual({ status: 401, body: JSON.stringify({ error: 'Unauthorized' }) });
 });
 
 it('applies the token rules to every credential, requires one per vault and keeps tokens distinct across vaults', async () => {

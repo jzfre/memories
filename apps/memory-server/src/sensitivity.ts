@@ -1,4 +1,4 @@
-import { parse as parseYaml } from 'yaml';
+import { parseDocument } from 'yaml';
 
 export const LEVELS = ['public', 'internal', 'confidential', 'secret'] as const;
 export type Level = (typeof LEVELS)[number];
@@ -7,7 +7,7 @@ export type Clearance = (typeof CLEARANCES)[number];
 
 /** True when a note at `level` may be seen with `clearance`. `secret` is never cleared. */
 export function allows(clearance: Clearance, level: Level): boolean {
-  return LEVELS.indexOf(level) <= LEVELS.indexOf(clearance);
+  return level !== 'secret' && LEVELS.indexOf(level) <= LEVELS.indexOf(clearance);
 }
 
 /** True when `a` is strictly less protected than `b`. */
@@ -25,19 +25,37 @@ export function parseClearance(value: string | undefined): Clearance {
 export type Frontmatter = { data: Record<string, unknown>; body: string; readable: boolean };
 
 const FENCE = /^---[ \t]*$/;
+// JavaScript whitespace (which covers U+FEFF and U+00A0) and the zero-width characters.
+const INVISIBLE = /[\s\u200B\u200C\u200D\u2060]/;
+/** Removes invisible characters from both ends; a loop, since an edge regex backtracks on long lines. */
+function strip(text: string): string {
+  let start = 0, end = text.length;
+  while (start < end && INVISIBLE.test(text[start]!)) start += 1;
+  while (end > start && INVISIBLE.test(text[end - 1]!)) end -= 1;
+  return text.slice(start, end);
+}
 
 export function readFrontmatter(content: string): Frontmatter {
   // Ignore a BOM only while extracting metadata, never in returned/saved content.
   const markdown = content.startsWith('\uFEFF') ? content.slice(1) : content;
-  const lines = markdown.split('\n');
-  const line = (index: number): string => lines[index]!.replace(/\r$/, '');
-  if (!FENCE.test(line(0))) return { data: {}, body: markdown, readable: true };
-  let close = 1;
-  while (close < lines.length && !FENCE.test(line(close))) close += 1;
-  if (close >= lines.length) return { data: {}, body: markdown, readable: false };
-  const body = lines.slice(close + 1).join('\n');
+  const raw = markdown.split('\n');
+  const lines = raw.map(line => line.replace(/\r$/, ''));
+  if (!FENCE.test(lines[0]!)) {
+    // A fence hidden behind blank lines or invisible characters may hide a label: fail closed.
+    for (const line of lines) {
+      const text = strip(line);
+      if (text) return { data: {}, body: markdown, readable: text !== '---' };
+    }
+    return { data: {}, body: markdown, readable: true };
+  }
+  const close = lines.findIndex((line, index) => index > 0 && FENCE.test(line));
+  if (close < 0) return { data: {}, body: markdown, readable: false };
+  const body = raw.slice(close + 1).join('\n');
   try {
-    const parsed: unknown = parseYaml(lines.slice(1, close).map((_, i) => line(i + 1)).join('\n'), { maxAliasCount: 50 });
+    // logLevel 'error' keeps every error and warning on the document and prints nothing.
+    const document = parseDocument(lines.slice(1, close).join('\n'), { logLevel: 'error' });
+    if (document.errors.length || document.warnings.length) return { data: {}, body, readable: false };
+    const parsed: unknown = document.toJS({ maxAliasCount: 50 });
     if (parsed === null || parsed === undefined) return { data: {}, body, readable: true };
     if (typeof parsed === 'object' && !Array.isArray(parsed)) return { data: parsed as Record<string, unknown>, body, readable: true };
   } catch { /* Unreadable metadata is preserved on writes and classified as secret. */ }
@@ -47,7 +65,7 @@ export function readFrontmatter(content: string): Frontmatter {
 export function levelOf(frontmatter: Frontmatter): { level: Level; readable: boolean } {
   const unreadable = { level: 'secret' as const, readable: false };
   if (!frontmatter.readable) return unreadable;
-  const keys = Object.keys(frontmatter.data).filter(key => key.toLowerCase() === 'sensitivity');
+  const keys = Object.keys(frontmatter.data).filter(key => strip(key).toLowerCase() === 'sensitivity');
   if (keys.length === 0) return { level: 'internal', readable: true };
   if (keys.length > 1) return unreadable;
   const value = frontmatter.data[keys[0]!];

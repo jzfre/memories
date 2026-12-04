@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -126,6 +126,29 @@ describe('writing by clearance', () => {
     expect(await readFile(join(fx.vault, 'Public.md'), 'utf8')).toBe(NOTES['Public.md']);
   });
 
+  it('refuses content above clearance the same way on a hidden, an unclassifiable and a free path', async () => {
+    const internal = new VaultScope(fx.store, 'internal');
+    await symlink(join(fx.vault, 'Public.md'), join(fx.vault, 'Link.md'));
+    for (const content of [text('secret', '# S'), text('confidential', '# C'), text('confidental', '# T')]) {
+      for (const hash of [undefined, '', 'f'.repeat(64)]) {
+        const free = await internal.write('Free.md', content, hash).catch(error => error);
+        expect(free.code).toBe('SENSITIVITY_REFUSED');
+        for (const path of ['Area/Secret.md', 'Link.md']) {
+          const error = await internal.write(path, content, hash).catch(caught => caught);
+          expect({ path, hash, code: error.code, message: error.message }).toEqual({ path, hash, code: free.code, message: free.message });
+        }
+      }
+    }
+    await expect(fx.store.read('Free.md')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await readFile(join(fx.vault, 'Area/Secret.md'), 'utf8')).toBe(NOTES['Area/Secret.md']);
+  });
+
+  it('refuses a displaced frontmatter block and creates nothing', async () => {
+    const confidential = new VaultScope(fx.store, 'confidential');
+    await expect(confidential.write('Displaced.md', '\n---\nsensitivity: secret\n---\n# x', '')).rejects.toMatchObject(refused);
+    await expect(fx.store.read('Displaced.md')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('keeps a stale hash a conflict on a visible note and removes visible notes as before', async () => {
     const internal = new VaultScope(fx.store, 'internal');
     await expect(internal.write('Internal.md', text('internal', '# X'), 'f'.repeat(64))).rejects.toMatchObject({ code: 'STALE_WRITE' });
@@ -200,12 +223,42 @@ describe('history by clearance', () => {
     const internal = new VaultScope(fx.store, 'internal');
     const version = `1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`;
     const missing = await internal.restore('Missing.md', version).catch(error => error);
+    // Saved versions at the path, visible to this connection, so the test proves they stay closed.
+    await save('Link.md', text('internal', 'A'));
+    await save('Link.md', text('internal', 'B'));
+    const saved = await fx.store.history('Link.md');
+    expect(saved).toHaveLength(1);
+    await unlink(join(fx.vault, 'Link.md'));
     await symlink(join(fx.vault, 'Public.md'), join(fx.vault, 'Link.md'));
     for (const path of ['Link.md', 'Area/Secret.md/x.md']) {
       expect(await internal.history(path)).toEqual([]);
-      const error = await internal.restore(path, version).catch(caught => caught);
-      expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
+      for (const candidate of [version, ...saved.map(entry => entry.version)]) {
+        const error = await internal.restore(path, candidate).catch(caught => caught);
+        expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
+      }
     }
+  });
+
+  it('closes older versions when a raised note is edited once before it is renamed', async () => {
+    const internal = new VaultScope(fx.store, 'internal'), confidential = new VaultScope(fx.store, 'confidential');
+    const cutOver = async (path: string, edit: boolean) => {
+      await save(path, '# Plan\nold');                                        // written unlabelled
+      await save(path, '# Plan\nnewer');                                      // saves the unlabelled version
+      await writeFile(join(fx.vault, path), text('confidential', '# Plan\nraised'));   // the owner raises it in Obsidian
+      if (edit) {
+        const note = await confidential.read(path);
+        await confidential.write(path, note.content.replace('raised', 'raised and edited'), note.hash);
+      }
+      const old = (await fx.store.history(path)).at(-1)!;
+      await rename(join(fx.vault, path), join(fx.vault, `Moved ${path}`));    // the owner renames it in Obsidian
+      return old;
+    };
+    const closed = await cutOver('Closed.md', true);
+    expect(await internal.history('Closed.md')).toEqual([]);
+    await expect(internal.restore('Closed.md', closed.version, '')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // Known limit: without that edit, the rename re-opens the version saved before the label was raised.
+    const open = await cutOver('Open.md', false);
+    expect(await internal.history('Open.md')).toContainEqual(open);
   });
   const historyDir = (path: string) => join(fx.state, 'history', createHash('sha256').update(path).digest('hex'));
   const versionFiles = async (path: string) => (await readdir(historyDir(path))).filter(file => file.endsWith('.json')).sort();

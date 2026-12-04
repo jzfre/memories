@@ -98,6 +98,9 @@ it('answers every non-creating call on a hidden path exactly like the same call 
     { name: 'kb_restore', arguments: { path, version } },
     { name: 'kb_restore', arguments: { path, version, expected_hash: hash } },
     { name: 'kb_write', arguments: { path, content: '# Overwrite', expected_hash: hash } },
+    // Content refused for this connection is refused before the path is looked at.
+    ...[text('secret', '# S'), text('confidential', '# C'), text('confidental', '# T'), '---\nsensitivity: internal\n# unclosed']
+      .flatMap(content => [undefined, '', hash].map(expected_hash => ({ name: 'kb_write', arguments: { path, content, expected_hash } }))),
   ];
   const compare = async (hidden: string, missing: string) => {
     const expected = calls(missing), actual = calls(hidden);
