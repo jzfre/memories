@@ -48,3 +48,13 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 - Docs: `README.md`, `docs/filesystem-memories.md`, `docs/note-model.md`,
   `docs/brain/architecture.md`, `docs/agents.md`, `deploy/README.md`,
   `deploy/vaults.example.json`, `skills/using-memories/SKILL.md`.
+
+## Validated
+
+- `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
+  13 test files, 195 tests passed; compiled stdio and HTTP smoke passed.
+- `git diff --check main...HEAD`: no output.
+- Scan of the 2587 added lines in `git diff main...HEAD`: URLs and IPs are
+  loopback only (`127.0.0.1`, `localhost`); 1 e-mail, the commit attribution
+  address in the plan; home paths are the generic `/home/memories` and `~/`
+  examples; long strings are placeholders, test credentials or file paths.
