@@ -98,7 +98,7 @@ it.each([
   ['---\nsensitivity: confidential\n---\n', 'confidential', true],
   ['---\nsensitivity: secret\n---\n', 'secret', true],
   ['---\nSensitivity: " Confidential "\n---\n', 'confidential', true],
-  ['﻿---\r\nsensitivity: confidential\r\n---\r\n# CRLF and BOM', 'confidential', true],
+  ['\uFEFF---\r\nsensitivity: confidential\r\n---\r\n# CRLF and BOM', 'confidential', true],
   ['--- \nsensitivity: secret\n---\t\n# Trailing whitespace', 'secret', true],
   ['# Body\n```\n---\nsensitivity: secret\n---\n```', 'internal', true],
   ['---js\nthrow 1\n---\n# Plain', 'internal', true],
@@ -117,7 +117,7 @@ it.each([
 });
 
 it('separates metadata from the body and keeps a BOM out of both', () => {
-  expect(readFrontmatter('﻿---\r\ntitle: T\r\n---\r\n# Body')).toEqual({ data: { title: 'T' }, body: '# Body', readable: true });
+  expect(readFrontmatter('\uFEFF---\r\ntitle: T\r\n---\r\n# Body')).toEqual({ data: { title: 'T' }, body: '# Body', readable: true });
   expect(readFrontmatter('# Plain')).toEqual({ data: {}, body: '# Plain', readable: true });
   expect(readFrontmatter('---\naliases: [broken\n---\n# Fallback')).toEqual({ data: {}, body: '# Fallback', readable: false });
   expect(readFrontmatter('---\ntitle: T\nno close')).toEqual({ data: {}, body: '---\ntitle: T\nno close', readable: false });

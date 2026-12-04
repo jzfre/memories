@@ -130,9 +130,12 @@ each credential carries a clearance of `public`, `internal` or `confidential`.
 A note above a connection's clearance is hidden from every tool, resource,
 report and history listing, and a hidden note answers like a missing path. A
 label that is missing means `internal`; one the server cannot read with
-certainty means `secret`. That includes a `---` block that does not start on
-the first line, YAML that parses only with a warning (for example a custom tag
-such as `!custom`), and a `sensitivity` key repeated in another spelling. The
+certainty means `secret`. That includes a note whose first visible line is
+`---` but whose very first line is not exactly `---` (spaces or tabs after it
+allowed), such as a lone `---` rule after a blank line or a `---` beside a
+zero-width character; YAML that parses only with a warning (for example a
+custom tag such as `!custom`); and a `sensitivity` key repeated in another
+spelling. The
 levels and rules are in the [operating guide](filesystem-memories.md#sensitivity-levels).
 
 The label can be created at or below the clearance and raised up to it through

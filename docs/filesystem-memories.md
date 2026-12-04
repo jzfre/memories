@@ -57,7 +57,7 @@ The server reads the level this way:
 
 - No frontmatter, empty frontmatter or no `sensitivity` key means `internal`.
 - One of the four words (trimmed, case-insensitive) means that level.
-- Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), a `---` block that does not start on the first line (after blank lines, spaces or invisible characters), YAML that fails to parse, parses only with a warning (for example a custom tag such as `!custom`) or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in a different case or with stray spaces.
+- Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), a note whose first visible line is `---` but whose very first line is not exactly `---` (spaces or tabs after it allowed), for example a lone `---` rule after a blank line or a `---` with another invisible character before or after it, YAML that fails to parse, parses only with a warning (for example a custom tag such as `!custom`) or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in a different case or with stray spaces.
 - A misspelled key name, such as `sensitvity`, is not a label: the note counts as unlabelled (`internal`). Start notes from the templates so the key is never typed by hand.
 - A path the server cannot read and classify (too large, not UTF-8, a symlink) is hidden from a connection.
 - Saved history versions are classified by the same rules.
