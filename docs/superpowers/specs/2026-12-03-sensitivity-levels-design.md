@@ -180,7 +180,10 @@ on it, in the periodic scan, and in its own writes.
   fails takes back its mark and nothing else, so a level that a look
   recorded meanwhile stays.
 - A removal is recorded before the note is deleted and taken back if the
-  delete fails, so a removal that cannot be recorded removes nothing.
+  delete fails, so a removal that cannot be recorded removes nothing. Until
+  the note is deleted the record says that the removal is under way. A look
+  that reads the note in that time has not seen it come back, so the removal
+  stands and the note stays restorable.
 - A scan that a fault of the host stops still records what it saw before
   the fault. A history or restore call looks at the note once and answers
   from that look.
@@ -188,7 +191,13 @@ on it, in the periodic scan, and in its own writes.
   note then found in place has come back from that removal, even if it is
   deleted again before the record is written; a removal that follows the
   look still accounts for the absence. A scan does this for each note,
-  right before it reads that note.
+  right before it reads that note. If the record changes while the note is
+  being read, the note is read again.
+- A file in a note's place that the server cannot read (too large, not
+  UTF-8, not a regular file) still shows that the path is in use, so an
+  earlier removal no longer accounts for a later absence. Its label is
+  unknown and closes nothing. A fault of the host says nothing about the
+  path and records nothing.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.

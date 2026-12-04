@@ -339,6 +339,123 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
+  it.each([
+    ['a listing', () => scope('internal').list()],
+    ['a fetch', () => scope('internal').read(PATH).catch(() => undefined)],
+    ['a history call', () => scope('internal').history(PATH)],
+    ['a write attempt', () => scope('internal').write(PATH, '# Plan\nnew', '').catch(() => undefined)],
+  ] as const)('has its history closed when %s found a file it cannot read in its place and Obsidian deleted that file afterwards', async (_name, look) => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const versions = await fx.store.history(PATH);
+    await writeFile(join(fx.vault, PATH), Buffer.from([0xff, 0xfe, 0x00]));
+    await look();
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
+  });
+
+  it.each(['this process', 'another process'])('stays restorable when a fetch by %s reads it while its removal is under way', async who => {
+    await edited();
+    const internal = scope('internal');
+    const note = await internal.read(PATH);
+    const reader = who === 'this process' ? fx.store : new VaultStore(fx.vault, fx.state);
+    const save = (fx.store as any).saveSeal.bind(fx.store);
+    let racing: Promise<unknown> | undefined;
+    vi.spyOn(fx.store as any, 'saveSeal').mockImplementation(async (...args: unknown[]) => {
+      await save(...args);
+      if (!(args[1] as { removed: boolean }).removed || racing) return;
+      // The removal is recorded and the note is still in place: a fetch reads both right now.
+      let seen!: () => void;
+      const read = new Promise<void>(resolve => { seen = resolve; });
+      const witness = (reader as any).witnessNote.bind(reader);
+      vi.spyOn(reader as any, 'witnessNote').mockImplementation(async (...look: unknown[]) => { seen(); return witness(...look); });
+      racing = new VaultScope(reader, 'internal').read(PATH).catch(() => undefined);
+      await read;
+      // In this process the fetch cannot take the lock and gives up. Another process waits for the removal to end.
+      if (who === 'this process') await racing;
+    });
+    await internal.remove(PATH, note.hash);
+    await racing;
+    const history = await internal.history(PATH);
+    expect(history).toHaveLength(3);
+    expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
+  });
+
+  it('stays restorable when a look could not reach its path at all', async () => {
+    await edited();
+    const internal = scope('internal');
+    const note = await internal.read(PATH);
+    await internal.remove(PATH, note.hash);
+    // A fault of the host says nothing about what is at the path.
+    await chmod(fx.vault, 0o000);
+    try {
+      await expect(internal.read(PATH)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(await internal.history(PATH)).toEqual([]);
+    } finally { await chmod(fx.vault, 0o755); }
+    const history = await internal.history(PATH);
+    expect(history).toHaveLength(3);
+    expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
+  });
+
+  it('is recorded as removed, and no longer as being removed, once it is deleted', async () => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const record = JSON.parse(await readFile(sealFile(), 'utf8'));
+    expect(record.removed).toBe(true);
+    expect(record).not.toHaveProperty('removing');
+  });
+
+  it('is seen as still in place after a removal that was cut short before the note was deleted', async () => {
+    const versions = await edited();
+    // The record of the removal was written, and the server stopped before it deleted the note.
+    const record = JSON.parse(await readFile(sealFile(), 'utf8'));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: true }));
+    await scope('internal').list();
+    expect(await scope('internal').history(PATH)).toEqual(versions);
+    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toEqual(record);
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
+  });
+
+  it('stays restorable after a removal that was cut short right after the note was deleted', async () => {
+    await edited();
+    const internal = scope('internal');
+    const note = await internal.read(PATH);
+    await internal.remove(PATH, note.hash);
+    const record = JSON.parse(await readFile(sealFile(), 'utf8'));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removing: true }));
+    const history = await internal.history(PATH);
+    expect(history).toHaveLength(3);
+    expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
+    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toMatchObject({ removed: false });
+    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).not.toHaveProperty('removing');
+  });
+
+  it('has its history closed when another process removed it and Obsidian put it back while a listing was reading it, and it was deleted later', async () => {
+    await edited();
+    const first = await fx.store.read(PATH);
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let done = false;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      // The listing has read the record of the plan and is about to read the plan itself.
+      if (!done && args[0] === PATH && args[1] === undefined) {
+        done = true;
+        await other.remove(PATH, first.hash);
+        await inObsidian(text('internal', '# Plan\nput back'));
+      }
+      return read(...args);
+    });
+    await scope('internal').list();
+    expect(done).toBe(true);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(3);
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
+  });
+
   it('is read once by the look that finds it back in place', async () => {
     await edited();
     const internal = scope('internal');
