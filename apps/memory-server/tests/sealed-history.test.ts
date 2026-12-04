@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VaultScope } from '../src/scope.js';
@@ -15,8 +15,9 @@ const UNKNOWN = `1-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}`;
 const scope = (clearance: Clearance) => new VaultScope(fx.store, clearance);
 /** The owner's change in Obsidian: straight to the file, where the server has not looked yet. */
 const inObsidian = (content: string) => writeFile(join(fx.vault, PATH), content);
-const historyDir = () => join(fx.state, 'history', createHash('sha256').update(PATH).digest('hex'));
-const sealFile = () => join(historyDir(), 'seal.json');
+const historyDir = (path = PATH) => join(fx.state, 'history', createHash('sha256').update(path).digest('hex'));
+const sealFile = (path = PATH) => join(historyDir(path), 'seal.json');
+const lock = () => join(fx.state, 'write.lock');
 /** Three writes by a connection at `level`, leaving two saved versions; returns them newest first. */
 async function edited(level: Clearance = 'internal') {
   const connection = scope(level);
@@ -64,27 +65,23 @@ describe('a note that is gone without an MCP removal', () => {
   });
 
   it.each(['with its record', 'without a record, as an earlier version left it'])(
-    'stays closed, %s, when a scan saw it missing and a new note then appears at the path in Obsidian', async kind => {
+    'has its history back, %s, when a look found the vault empty and the notes then return', async kind => {
       const versions = await edited();
       if (kind !== 'with its record') await unlink(sealFile());
-      await inObsidian(text('confidential', '# Plan\nraised'));
-      await rename(join(fx.vault, PATH), join(fx.vault, 'Moved plan.md'));
-      await scope('public').list();
-      await inObsidian(text('internal', '# Plan\na new note with the old name'));
-      await expectClosed(versions);
-      for (const clearance of CLEARANCES) expect(await scope(clearance).history(PATH)).toEqual([]);
-      expect(await fx.store.history(PATH)).toEqual(versions);
+      const record = () => readFile(sealFile(), 'utf8').catch(() => 'no record');
+      const before = await record();
+      const away = `${fx.vault}.away`;
+      await rename(fx.vault, away);
+      await mkdir(fx.vault);
+      try {
+        expect(await scope('confidential').list()).toEqual([]);
+        for (const clearance of CLEARANCES) expect(await scope(clearance).history(PATH)).toEqual([]);
+      } finally { await rmdir(fx.vault); await rename(away, fx.vault); }
+      expect(await record()).toBe(before);
+      expect(await scope('internal').history(PATH)).toEqual(versions);
+      const note = await scope('internal').read(PATH);
+      expect((await scope('internal').restore(PATH, versions[0]!.version, note.hash)).hash).toBe(versions[0]!.hash);
     });
-
-  it('is not taken for gone when it is back in place by the time the scan writes its record', async () => {
-    const versions = await edited();
-    const content = (await fx.store.read(PATH)).content;
-    await unlink(join(fx.vault, PATH));
-    const real = (fx.store as any).record.bind(fx.store);
-    vi.spyOn(fx.store as any, 'record').mockImplementationOnce(async (due: unknown) => { await inObsidian(content); return real(due); });
-    await scope('internal').list();
-    expect(await scope('internal').history(PATH)).toEqual(versions);
-  });
 
   it('keeps its record untouched by a scan when the server cannot read what is at the path', async () => {
     const versions = await edited();
@@ -315,10 +312,69 @@ describe('the record kept beside the saved versions', () => {
   it('does not make a listing wait long for a write lock nobody owns', async () => {
     await edited();
     await inObsidian(text('confidential', '# Plan\nraised'));
-    await mkdir(join(fx.state, 'write.lock'));
+    await mkdir(lock());
     const started = performance.now();
     expect((await scope('confidential').list()).map(note => note.path)).toContain(PATH);
     expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  it('does not make a listing wait behind a write that is itself waiting for the lock', async () => {
+    await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await mkdir(lock());
+    const write = scope('internal').write('Waiting.md', '# Waiting', '');
+    const started = performance.now();
+    expect((await scope('confidential').list()).map(note => note.path)).toContain(PATH);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    await rmdir(lock());
+    expect((await write).path).toBe('Waiting.md');
+  });
+
+  it.each([
+    ['a listing', () => scope('confidential').list()],
+    ['a fetch', () => scope('internal').read(PATH).catch(() => undefined)],
+    ['a history call', () => scope('confidential').history(PATH)],
+  ] as const)('holds a raise that %s saw while nobody released the write lock, and writes it down once it can', async (_name, look) => {
+    const versions = await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await mkdir(lock());
+    await look();
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    expect(await scope('internal').history(PATH)).toEqual([]);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+    await rmdir(lock());
+    await scope('public').list();
+    expect(JSON.parse(await readFile(sealFile(), 'utf8')).closed).toMatchObject({ confidential: versions[0]!.createdAt });
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it('holds a raise that a refused write saw while the record could not be saved', async () => {
+    const versions = await edited();
+    const before = (await scope('internal').read(PATH)).hash;
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await chmod(historyDir(), 0o555);
+    try {
+      await expect(scope('internal').write(PATH, text('internal', '# Plan\nmine'), before)).rejects.toBeDefined();
+      await inObsidian(text('internal', '# Plan\nlowered again'));
+      expect(await scope('internal').history(PATH)).toEqual([]);
+    } finally { await chmod(historyDir(), 0o755); }
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it.each([0, 1])('still writes the other records of a scan when one of them cannot be saved (case %s)', async failing => {
+    const paths = ['First.md', 'Second.md'];
+    for (const path of paths) {
+      let note = await scope('internal').write(path, text('internal', '# Note\nfirst'), '');
+      note = await scope('internal').write(path, text('internal', '# Note\nsecond'), note.hash);
+      await writeFile(join(fx.vault, path), text('confidential', '# Note\nraised'));
+    }
+    await chmod(historyDir(paths[failing]), 0o555);
+    try { await scope('public').list(); }
+    finally { await chmod(historyDir(paths[failing]), 0o755); }
+    const saved = JSON.parse(await readFile(sealFile(paths[1 - failing]), 'utf8'));
+    expect(saved.closed.confidential).toBe(saved.newest);
   });
 
   it('keeps saved versions in order when the clock stands still and then runs backwards', async () => {
