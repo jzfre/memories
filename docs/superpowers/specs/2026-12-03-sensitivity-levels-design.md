@@ -97,8 +97,9 @@ the rest of this document.
 - `sensitivity` is one of the four words (trimmed, case-insensitive): that level.
 - Anything the server cannot read with certainty counts as `secret`: an
   opening `---` without a closing one, YAML that fails to parse or is not a
-  mapping, a value that is not one of the four words (typo, empty, list,
-  number), or more than one key spelling `sensitivity` in different case.
+  mapping (a bare `null` or `~` is a value, not an empty block), a value that
+  is not one of the four words (typo, empty, list, number), or more than one
+  key spelling `sensitivity` in different case.
 - Lines end at a line feed, a carriage return or both, as they do in
   Obsidian, so a label Obsidian shows is the label the server reads.
 - The same function classifies current files and saved history versions.
@@ -174,6 +175,9 @@ on it, in the periodic scan, and in its own writes.
   the earlier versions for good; a create that fails takes that back.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing.
+- A scan that a fault of the host stops still records what it saw before
+  the fault. A history or restore call looks at the note once and answers
+  from that look.
 - A look that finds a path empty writes nothing down. A vault that is not
   mounted yet, a sync in progress and a folder renamed and renamed back all
   look the same, and a closure cannot be undone by the server.

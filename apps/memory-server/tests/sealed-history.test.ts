@@ -166,6 +166,23 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
+  it.each(['public', 'internal'])(
+    'has its history closed when it was seen back in place, labelled %s, while its record could not be read', async label => {
+      await edited();
+      const internal = scope('internal');
+      await internal.remove(PATH, (await internal.read(PATH)).hash);
+      const versions = await fx.store.history(PATH);
+      await inObsidian(text(label, '# Plan\nput back'));
+      await chmod(join(fx.state, 'history'), 0o000);
+      try { await internal.list(); }
+      finally { await chmod(join(fx.state, 'history'), 0o755); }
+      await unlink(join(fx.vault, PATH));
+      await expectClosed(versions);
+      // Once the record can be read again, the next scan writes down that the removal no longer accounts for it.
+      await internal.list();
+      expect(JSON.parse(await readFile(sealFile(), 'utf8')).removed).toBe(false);
+    });
+
   it('has its history closed when it was removed through MCP, seen back in place and then deleted in Obsidian', async () => {
     await edited();
     const internal = scope('internal');
@@ -275,6 +292,33 @@ describe('a label raised outside MCP', () => {
     await inObsidian(text('internal', '# Plan\nlowered again'));
     const versions = await fx.store.history(PATH);
     expect(versions).toHaveLength(3);
+    await expectClosed(versions, ['public', 'internal']);
+  });
+
+  it('is recorded when the scan that saw it then fails on a fault of the host', async () => {
+    const versions = await edited();
+    await inObsidian(text('confidential', '# Plan\nraised'));
+    await writeFile(join(fx.vault, 'Zz.md'), '# Read after the plan');
+    await chmod(join(fx.vault, 'Zz.md'), 0o000);
+    try { await expect(scope('internal').list()).rejects.toMatchObject({ code: 'EACCES' }); }
+    finally { await chmod(join(fx.vault, 'Zz.md'), 0o644); }
+    await inObsidian(text('internal', '# Plan\nlowered again'));
+    await expectClosed(versions, ['public', 'internal']);
+    expect(await scope('confidential').history(PATH)).toEqual(versions);
+  });
+
+  it('answers a history call from the one look it takes at the note', async () => {
+    const versions = await edited();
+    const real = (fx.store as any).witnessNote.bind(fx.store);
+    // The owner raises the label right after the call has looked at the note.
+    vi.spyOn(fx.store as any, 'witnessNote').mockImplementationOnce(async (...args: unknown[]) => {
+      await real(...args);
+      await inObsidian(text('confidential', '# Plan\nraised'));
+    });
+    expect(await scope('internal').history(PATH)).toEqual(versions);
+    // The next call looks again, sees the raise and records it.
+    expect(await scope('internal').history(PATH)).toEqual([]);
+    await inObsidian(text('internal', '# Plan\nlowered again'));
     await expectClosed(versions, ['public', 'internal']);
   });
 
@@ -541,7 +585,8 @@ describe('the record kept beside the saved versions', () => {
 
   it('walks the saved versions without keeping their content', async () => {
     await edited();
-    for (const walked of [await (fx.store as any).visibleVersions(PATH, 'internal'), await (fx.store as any).versions(PATH)]) {
+    const current = await fx.store.read(PATH);
+    for (const walked of [await (fx.store as any).visibleVersions(PATH, 'internal', current), await (fx.store as any).versions(PATH)]) {
       expect(walked).toHaveLength(2);
       for (const entry of walked) expect(Object.keys(entry).sort()).toEqual(['createdAt', 'hash', 'version']);
     }

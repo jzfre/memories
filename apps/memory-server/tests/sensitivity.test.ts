@@ -24,6 +24,11 @@ it.each([
   ['---\naliases: [broken\n---\n# Body', 'secret', false],
   ['---\nsensitivity: public\n# never closed', 'secret', false],
   ['---\n- a\n- b\n---\n', 'secret', false],
+  // A null is not a mapping either; only a block with nothing in it is empty.
+  ['---\n~\n---\n', 'secret', false],
+  ['---\nnull\n---\n', 'secret', false],
+  ['---\n# only a comment\n---\n', 'internal', true],
+  ['---\n  \n\n---\n', 'internal', true],
   ['---', 'secret', false],
   ['---\n', 'secret', false],
   ['--- \t', 'secret', false],

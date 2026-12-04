@@ -63,9 +63,10 @@ export function readFrontmatter(content: string): Frontmatter {
     // logLevel 'error' keeps every error and warning on the document and prints nothing.
     const document = parseDocument(lines.slice(1, close).join('\n'), { logLevel: 'error' });
     if (document.errors.length || document.warnings.length) return { data: {}, body, readable: false };
+    // A block with nothing in it but blank lines and comments is empty. An explicit null is a value, and not a mapping.
+    if (document.contents === null) return { data: {}, body, readable: true };
     const parsed: unknown = document.toJS({ maxAliasCount: 50 });
-    if (parsed === null || parsed === undefined) return { data: {}, body, readable: true };
-    if (typeof parsed === 'object' && !Array.isArray(parsed)) return { data: parsed as Record<string, unknown>, body, readable: true };
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return { data: parsed as Record<string, unknown>, body, readable: true };
   } catch { /* Unreadable metadata is preserved on writes and classified as secret. */ }
   return { data: {}, body, readable: false };
 }

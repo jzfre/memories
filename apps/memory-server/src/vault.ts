@@ -322,8 +322,9 @@ export class VaultStore {
         }
       }
     };
-    await visit('');
-    await this.witnessScan(notes);
+    // What a scan saw before a fault of the host stopped it is recorded all the same.
+    try { await visit(''); }
+    finally { await this.witnessScan(notes); }
     return { notes, failed };
   }
 
@@ -551,10 +552,14 @@ export class VaultStore {
   // written. The record is read as it stands, without the lock: what it holds now was saved before this look.
   private async hold(path: string, level: Sealing | undefined): Promise<void> {
     const key = hash(path);
-    const seal = await this.standing(key).catch(() => undefined);
-    const back = seal?.removed && await this.exists(path) ? seal.newest : -1;
+    let seal: Seal | undefined;
+    let unread = false;
+    try { seal = await this.standing(key); }
+    catch { unread = true; }
+    // Without a record that can be read, everything saved so far counts as saved before the look, and any
+    // removal it may hold as one the note has come back from.
+    const back = unread ? Number.MAX_SAFE_INTEGER : seal?.removed && await this.exists(path) ? seal.newest : -1;
     if (level === undefined && back < 0) return;
-    // Without a record that can be read, everything saved so far counts as saved before the look.
     const upTo = seal?.newest ?? Number.MAX_SAFE_INTEGER;
     const held = this.owed.get(key) ?? { closed: {}, back: -1 };
     this.owed.set(key, { back: Math.max(held.back, back),
@@ -745,11 +750,10 @@ export class VaultStore {
   // Saved versions hold full content, so a connection sees them only back to the newest one above its clearance,
   // and never one saved before the path was seen above its clearance.
   // Nothing that depends on what is stored may make this fail: any problem closes the walk like a hidden version.
-  private async visibleVersions(path: string, clearance: Clearance, until?: string): Promise<HistoryEntry[]> {
+  // `current` is the note its caller found at the path, in the one look that the caller has recorded.
+  private async visibleVersions(path: string, clearance: Clearance, current: Note | undefined, until?: string): Promise<HistoryEntry[]> {
     const visible: HistoryEntry[] = [];
     try {
-      // Anything at the path that exists but cannot be read counts as a hidden current note.
-      const current = await this.current(path);
       if (current && !allows(clearance, current.sensitivity)) return [];
       const key = hash(path);
       const seal = await this.loadSeal(key);
@@ -778,18 +782,19 @@ export class VaultStore {
         visible.push({ version: saved.version, hash: saved.hash, createdAt: saved.createdAt });
         if (name === until) break;
       }
-    } catch { /* An unreadable current note or saved version closes the walk. */ }
+    } catch { /* A record or saved version that cannot be read closes the walk. */ }
     return visible;
   }
 
   async history(input: string, clearance?: Clearance): Promise<HistoryEntry[]> {
     const path = notePath(input);
-    if (clearance !== undefined) {
-      // Asking about a path is also a look at its note.
-      const current = await this.current(path).catch(() => undefined);
-      if (current) await this.witnessNote(current);
-    }
-    return clearance === undefined ? this.versions(path) : this.visibleVersions(path, clearance);
+    if (clearance === undefined) return this.versions(path);
+    // Asking about a path is also a look at its note. Anything there that cannot be read counts as hidden.
+    let current: Note | undefined;
+    try { current = await this.current(path); }
+    catch { return []; }
+    if (current) await this.witnessNote(current);
+    return this.visibleVersions(path, clearance, current);
   }
 
   async restore(input: string, version: string, expectedHash?: string, clearance?: Clearance): Promise<Note> {
@@ -797,8 +802,10 @@ export class VaultStore {
     return this.serialized(async () => {
       if (clearance === undefined) return this.writeUnlocked(path, (await this.loadVersion(path, version)).content, expectedHash);
       if (!VERSION_PATTERN.test(version)) throw new VaultError('INVALID_VERSION', 'Invalid history version.');
-      await this.seen(path);
-      if (!(await this.visibleVersions(path, clearance, version)).some(offered => offered.version === version)) throw notFound();
+      let current: Note | undefined;
+      try { current = await this.looked(path); }
+      catch { throw notFound(); } // there, and it cannot be read: hidden
+      if (!(await this.visibleVersions(path, clearance, current, version)).some(offered => offered.version === version)) throw notFound();
       return this.writeUnlocked(path, (await this.loadVersion(path, version)).content, expectedHash, clearance);
     });
   }
