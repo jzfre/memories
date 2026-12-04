@@ -1,7 +1,7 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test } from 'vitest';
 import { Maintenance } from '../src/state.js';
 import { VaultStore } from '../src/vault.js';
 
@@ -153,11 +153,11 @@ test('a scan leaves out a file it cannot read and reports it as deleted until it
 test('a failed scan keeps the last good snapshot and does not block a later refresh', async () => {
   await writeFile(join(vault, 'Life.md'), '# Life\nBefore.');
   const previous = await maintenance.refresh();
-  const list = vi.spyOn(store, 'scan').mockRejectedValueOnce(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
+  await chmod(join(vault, 'Life.md'), 0o000);
 
-  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'EMFILE' });
+  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'EACCES' });
 
-  list.mockRestore();
+  await chmod(join(vault, 'Life.md'), 0o644);
   expect(await savedReport()).toEqual(previous);
   await writeFile(join(vault, 'Life.md'), '# Life\nRecovered.');
   expect((await maintenance.refresh()).changed).toEqual(['Life.md']);

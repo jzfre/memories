@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -56,6 +56,14 @@ describe('reading by clearance', () => {
     expect((await scope.search('title', 50)).map(hit => hit.path)).toEqual(VISIBLE[clearance]);
     const raw = JSON.stringify([await scope.list(), await scope.search('name', 50), await scope.search('Large', 50)]);
     for (const hidden of ['Large', 'Binary', 'slash', 'Odd name']) expect(raw).not.toContain(hidden);
+  });
+
+  it.each(CLEARANCES)('fails listing and search for %s on a fault that is not one file\'s, instead of serving a smaller vault', async clearance => {
+    await chmod(join(fx.vault, 'Internal.md'), 0o000);
+    const scope = new VaultScope(fx.store, clearance);
+    await expect(scope.list()).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(scope.search('title')).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(fx.store.scan()).rejects.toMatchObject({ code: 'EACCES' });
   });
 
   it('names the files it cannot read in the operator scan and still fails the strict operator listing', async () => {
