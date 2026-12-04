@@ -368,7 +368,7 @@ describe('a note that is gone without an MCP removal', () => {
     const save = (fx.store as any).saveSeal.bind(fx.store);
     let racing: Promise<unknown> | undefined;
     vi.spyOn(fx.store as any, 'saveSeal').mockImplementation(async (...args: unknown[]) => {
-      const seal = args[1] as { removed: boolean; removing?: string };
+      const seal = args[1] as { removed: boolean; removing?: true };
       if (racing && seal.removed && !seal.removing && how === 'cannot be finished') throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
       await save(...args);
       if (!seal.removed || racing) return;
@@ -406,20 +406,31 @@ describe('a note that is gone without an MCP removal', () => {
     expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
   });
 
-  it('is recorded as removed, and no longer as being removed, once it is deleted', async () => {
+  it('is recorded as removed, with the hash of what was removed and no longer as being removed, once it is deleted', async () => {
+    await edited();
+    const internal = scope('internal');
+    const note = await internal.read(PATH);
+    await internal.remove(PATH, note.hash);
+    const record = JSON.parse(await readFile(sealFile(), 'utf8'));
+    expect(record).toMatchObject({ removed: true, took: note.hash });
+    expect(record).not.toHaveProperty('removing');
+  });
+
+  it('is no longer recorded with the hash of what was removed once it is restored', async () => {
     await edited();
     const internal = scope('internal');
     await internal.remove(PATH, (await internal.read(PATH)).hash);
+    await internal.restore(PATH, (await internal.history(PATH))[0]!.version, '');
     const record = JSON.parse(await readFile(sealFile(), 'utf8'));
-    expect(record.removed).toBe(true);
-    expect(record).not.toHaveProperty('removing');
+    expect(record.removed).toBe(false);
+    expect(record).not.toHaveProperty('took');
   });
 
   it('is seen as still in place after a removal that was cut short before the note was deleted', async () => {
     const versions = await edited();
     // The record of the removal was written, and the server stopped before it deleted the note.
     const record = JSON.parse(await readFile(sealFile(), 'utf8'));
-    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: (await fx.store.read(PATH)).hash }));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: true, took: (await fx.store.read(PATH)).hash }));
     await scope('internal').list();
     expect(await scope('internal').history(PATH)).toEqual(versions);
     expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toEqual(record);
@@ -430,7 +441,7 @@ describe('a note that is gone without an MCP removal', () => {
   it('takes a removal that was cut short as undone when a look saw the note and the path cannot be checked afterwards', async () => {
     const versions = await edited();
     const record = JSON.parse(await readFile(sealFile(), 'utf8'));
-    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: (await fx.store.read(PATH)).hash }));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: true, took: (await fx.store.read(PATH)).hash }));
     const real = (fx.store as any).record.bind(fx.store);
     vi.spyOn(fx.store as any, 'record').mockImplementationOnce(async (...args: unknown[]) => {
       // The listing has read the note. A fault of the host then hides the vault while its record is written.
@@ -448,7 +459,7 @@ describe('a note that is gone without an MCP removal', () => {
     const note = await internal.read(PATH);
     await internal.remove(PATH, note.hash);
     const record = JSON.parse(await readFile(sealFile(), 'utf8'));
-    await writeFile(sealFile(), JSON.stringify({ ...record, removing: note.hash }));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removing: true }));
     const history = await internal.history(PATH);
     expect(history).toHaveLength(3);
     expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
@@ -460,7 +471,7 @@ describe('a note that is gone without an MCP removal', () => {
   function failFinishing(store: VaultStore) {
     const save = (store as any).saveSeal.bind(store);
     return vi.spyOn(store as any, 'saveSeal').mockImplementation(async (...args: unknown[]) => {
-      const seal = args[1] as { removed: boolean; removing?: string };
+      const seal = args[1] as { removed: boolean; removing?: true };
       if (seal.removed && !seal.removing) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
       return save(...args);
     });
@@ -473,7 +484,7 @@ describe('a note that is gone without an MCP removal', () => {
     const removed = await internal.read(PATH);
     await internal.remove(PATH, removed.hash);
     failing.mockRestore();
-    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toMatchObject({ removed: true, removing: removed.hash });
+    expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toMatchObject({ removed: true, removing: true, took: removed.hash });
     const versions = await fx.store.history(PATH);
     expect(await internal.history(PATH)).toEqual(versions);
     await inObsidian(text('internal', '# Plan\nput back'));
@@ -635,6 +646,71 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
     await internal.list();
     expect(JSON.parse(await readFile(sealFile(), 'utf8'))).toMatchObject({ removed: false });
+  });
+
+  it('has its history closed when it was removed through MCP and replaced in Obsidian during a read of a listing, and what replaced it was deleted before the listing read it again', async () => {
+    await edited();
+    const first = await fx.store.read(PATH);
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let rounds = 0;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      if (args[0] !== PATH || args[1] !== undefined) return read(...args);
+      rounds += 1;
+      if (rounds > 1) return read(...args);
+      // The listing has read the record of the plan and is about to read the plan itself.
+      await other.remove(PATH, first.hash);
+      await inObsidian(text('internal', '# Plan\nreplaced'));
+      const seen = await read(...args);
+      await unlink(join(fx.vault, PATH));
+      return seen;
+    });
+    await scope('internal').list();
+    vi.restoreAllMocks();
+    expect(rounds).toBe(2);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(3);
+    await expectClosed(versions);
+  });
+
+  it.each([
+    'the third read found what replaced it, and that was deleted before the listing read it with the lock',
+    'the read with the lock was the first to find what replaced it, and that was deleted before the listing wrote down what it saw',
+  ])('has its history closed when two edits and then its removal through MCP saved its record during each of the three reads of a listing, %s', async how => {
+    await edited();
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    const early = how.startsWith('the third read');
+    let rounds = 0;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      if (args[0] !== PATH || args[1] !== undefined || rounds === 3) return read(...args);
+      rounds += 1;
+      const now = await read(...args);
+      if (rounds < 3) {
+        await other.write(PATH, text('internal', `# Plan\nedit ${rounds}`), now.hash);
+        return now;
+      }
+      // The plan is removed and replaced right before the third read, or right after it.
+      await other.remove(PATH, now.hash);
+      await inObsidian(text('internal', '# Plan\nreplaced'));
+      if (!early) return now;
+      const seen = await read(...args);
+      await unlink(join(fx.vault, PATH));
+      return seen;
+    });
+    if (!early) {
+      const witness = (fx.store as any).witnessScan.bind(fx.store);
+      vi.spyOn(fx.store as any, 'witnessScan').mockImplementationOnce(async (...looks: unknown[]) => {
+        await unlink(join(fx.vault, PATH));
+        return witness(...looks);
+      });
+    }
+    await scope('internal').list();
+    vi.restoreAllMocks();
+    expect(rounds).toBe(3);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(5);
+    await expectClosed(versions);
   });
 
   it('stays restorable when two edits and then its removal through MCP saved its record during each of the three reads of a listing', async () => {

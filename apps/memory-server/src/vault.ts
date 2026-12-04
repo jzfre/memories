@@ -44,9 +44,11 @@ const RECORD_WAIT_MS = 250;
 const sealStamp = z.number().int().nonnegative().refine(Number.isSafeInteger);
 // `creating` marks a create under way at a path whose history it closes: versions up to that stamp are closed to
 // every connection, like `closed.secret`, but kept apart from it so that a create that fails takes back only its own.
-// `removing` marks a removal that is under way: the record says `removed`, and the note is not deleted yet.
-// It holds the hash of that note, which tells the note being removed from anything that takes its place.
-const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(), removing: z.string().regex(/^[a-f0-9]{64}$/).optional(), creating: sealStamp.optional(),
+// `took` is the hash of the note that the removal on record takes away. It tells that note from anything found
+// in its place. `removing` marks a removal that is under way: the record says `removed`, and the note is not
+// deleted yet.
+const sealSchema = z.object({ newest: sealStamp, removed: z.boolean(), removing: z.literal(true).optional(),
+  took: z.string().regex(/^[a-f0-9]{64}$/).optional(), creating: sealStamp.optional(),
   closed: z.object({ internal: sealStamp.optional(), confidential: sealStamp.optional(), secret: sealStamp.optional() }).strict() }).strict();
 type Seal = z.infer<typeof sealSchema>;
 type Sealing = keyof Seal['closed'];
@@ -56,6 +58,10 @@ type Sealing = keyof Seal['closed'];
 type Look = { path: string; level: Sealing | undefined; back: number };
 /** What such a look read: the note, or why there is none to read. */
 type Found = { note?: Note; error?: unknown };
+/** The removal a path's record holds: its stamp (-1: none), the hash of the note it takes away, and whether it
+ *  is still under way. */
+type Removal = { stamp: number; took?: string; under?: boolean };
+const NO_REMOVAL: Removal = { stamp: -1 };
 const NO_RECORD = 'none';
 const UNKNOWN_RECORD = 'unknown';
 const SIGHT_ATTEMPTS = 3;
@@ -69,6 +75,12 @@ function sealing(content: string): Sealing | undefined {
 function lookAt(path: string, { note, error }: Found, back: number): Look | undefined {
   if (note) return { path, level: sealing(note.content), back };
   return inPlace(error) ? { path, level: undefined, back } : undefined;
+}
+/** A removal that the record shows right after a read of the path may have come before that read or after it.
+ *  A read that found the note the removal takes away came first, and the removal stands. Anything else it found
+ *  may have taken that note's place, so its look counts as having come back from the removal. */
+function overtaken(look: Look | undefined, { note }: Found, { stamp, took }: Removal): void {
+  if (look && !(note && note.hash === took)) look.back = Math.max(look.back, stamp);
 }
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const hash = (content: string): string => createHash('sha256').update(content).digest('hex');
@@ -488,7 +500,7 @@ export class VaultStore {
       // that time has not seen it come back.
       const key = hash(path);
       const { seal } = (await this.sealOf(key))!; // the backup has just saved a record
-      await this.saveSeal(key, { ...seal, removed: true, removing: old.hash });
+      await this.saveSeal(key, { ...seal, removed: true, removing: true, took: old.hash });
       try { await unlink(file); }
       catch (error) {
         // The note is still in place, so this removal accounts for no absence.
@@ -496,7 +508,7 @@ export class VaultStore {
         throw error;
       }
       // The note is gone. A record that cannot be finished accounts for the absence all the same.
-      await this.saveSeal(key, { ...seal, removed: true }).catch(() => undefined);
+      await this.saveSeal(key, { ...seal, removed: true, took: old.hash }).catch(() => undefined);
     });
   }
 
@@ -550,9 +562,9 @@ export class VaultStore {
   }
 
   private async saveSeal(key: string, seal: Seal): Promise<void> {
-    // `removing` is part of a removal, and goes when the removal no longer stands.
-    const { removing, ...rest } = seal;
-    await this.saveJson(await this.historyDir(key, true), SEAL_FILE, seal.removed && removing ? seal : rest);
+    // `removing` and `took` are part of a removal, and go when the removal no longer stands.
+    const { removing, took, ...rest } = seal;
+    await this.saveJson(await this.historyDir(key, true), SEAL_FILE, seal.removed ? seal : rest);
   }
 
   /** Names of the saved versions, newest first, or undefined when there is no history directory. */
@@ -580,14 +592,13 @@ export class VaultStore {
     return seal && saved !== undefined && saved > seal.newest ? { ...seal, newest: saved } : seal;
   }
 
-  // Without the lock, before a path is read: the stamp of the removal its record holds (-1: none), and for one
-  // that is under way the hash of the note it is removing.
-  private async removalBefore(key: string): Promise<{ stamp: number; removing?: string }> {
+  // The removal a path's record holds now. Without the lock it is read before the path is.
+  private async removalBefore(key: string): Promise<Removal> {
     try {
       const seal = await this.loadSeal(key);
-      if (!seal?.removed) return { stamp: -1 };
+      if (!seal?.removed) return NO_REMOVAL;
       // The stamp as `standing` counts it.
-      return { stamp: Math.max(seal.newest, await this.newestSaved(key) ?? -1), removing: seal.removing };
+      return { stamp: Math.max(seal.newest, await this.newestSaved(key) ?? -1), took: seal.took, under: seal.removing };
     } catch { return { stamp: Number.MAX_SAFE_INTEGER }; } // a record that cannot be read may hold any removal
   }
 
@@ -596,34 +607,39 @@ export class VaultStore {
   // not deleted its note yet: that note, known by its hash, has not come back from anything, and whatever else
   // is found there has taken its place.
   // A record that changed while the path was being read may hold a removal that came before the read, so the
-  // path is read again. What the earlier read saw stays seen, and is recorded with the rest.
+  // path is read again. What the earlier read saw stays seen: it is set against the removal the record holds
+  // by then (see `overtaken`) and recorded with the rest.
   // `kept` is the directory of all saved versions, undefined when it cannot be used.
   private async sight(path: string, kept: string | undefined, read: () => Promise<Note>): Promise<Found & { looks: Look[] }> {
     const key = hash(path);
     const looks: Look[] = [];
     let found: Found = {};
+    let look: Look | undefined;
     for (let attempt = 1; attempt <= SIGHT_ATTEMPTS; attempt += 1) {
       const before = await this.recordStamp(kept, key);
       // Most notes have no saved versions, and so no record and no removal.
-      const { stamp, removing } = before === NO_RECORD ? { stamp: -1, removing: undefined } : await this.removalBefore(key);
+      const removal = before === NO_RECORD ? NO_REMOVAL : await this.removalBefore(key);
+      overtaken(look, found, removal);
       found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
-      const look = lookAt(path, found, removing !== undefined && found.note?.hash === removing ? -1 : stamp);
+      look = lookAt(path, found, removal.under && found.note?.hash === removal.took ? -1 : removal.stamp);
       if (look) looks.push(look);
       if (await this.recordStamp(kept, key) === before) return { ...found, looks };
     }
     // The record changed during every read. With the write lock held no removal is under way and none follows
-    // unseen, so the path is read once more there, and what is found is recorded at once.
+    // unseen, so the path is read once more there: what it then holds has come back from any removal on record.
     const release = await this.acquireWriteLock(RECORD_WAIT_MS).catch(() => undefined);
     if (!release) {
       // Without the lock nothing tells which removal the last read came after: it counts as any.
-      const look = lookAt(path, found, Number.MAX_SAFE_INTEGER);
-      if (look) looks.push(look);
+      const any = lookAt(path, found, Number.MAX_SAFE_INTEGER);
+      if (any) looks.push(any);
       return { ...found, looks };
     }
     try {
+      const removal = await this.removalBefore(key);
+      overtaken(look, found, removal);
       found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
-      const look = lookAt(path, found, -1);
-      if (look) await this.recordSeen(path, look.level).catch(() => undefined);
+      look = lookAt(path, found, removal.stamp);
+      if (look) looks.push(look);
       return { ...found, looks };
     } finally { await release(); }
   }

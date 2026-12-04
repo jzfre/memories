@@ -180,11 +180,12 @@ on it, in the periodic scan, and in its own writes.
   fails takes back its mark and nothing else, so a level that a look
   recorded meanwhile stays.
 - A removal is recorded before the note is deleted and taken back if the
-  delete fails, so a removal that cannot be recorded removes nothing. Until
-  the note is deleted the record says that the removal is under way, with the
-  hash of the note it removes. A look that reads that note in that time has
-  not seen it come back, so the removal stands and the note stays restorable.
-  Anything else found there has taken the note's place.
+  delete fails, so a removal that cannot be recorded removes nothing. The
+  record of a removal holds the hash of the note it takes away, and until the
+  note is deleted it says that the removal is under way. A look that reads
+  that note in that time has not seen it come back, so the removal stands and
+  the note stays restorable. Anything else found there has taken the note's
+  place.
 - No removal is under way while the record is being written, because both hold
   the write lock. A removal on record with the path in use at that moment was
   therefore cut short before it deleted the note, or was followed by something
@@ -197,12 +198,15 @@ on it, in the periodic scan, and in its own writes.
   then found in place has come back from that removal, even if it is deleted
   again before the record is written; a removal that follows the look still
   accounts for the absence. A scan does this for each note, right before it
-  reads that note. If the record changes while the note is being read, the
-  note is read again, and what the earlier read saw is recorded too. After
-  three such reads the look takes the write lock, under which no removal is
-  under way, reads the note once more and records what it finds. If the lock
-  is busy, its last read counts as having come back from any removal on
-  record.
+  reads that note.
+- If the record changes while the note is being read, the note is read again,
+  and what the earlier read saw is recorded too. A removal the record shows by
+  then came during that read. If the read found the note that removal took
+  away, the read came first and the removal stands; anything else it found may
+  have replaced the note, and counts as having come back from that removal.
+  After three such reads the look takes the write lock, under which no removal
+  is under way, and reads the note once more. If the lock is busy, its last
+  read counts as having come back from any removal on record.
 - Anything in a note's place that the server cannot read as a note (a file too
   large or not UTF-8, a folder, a symbolic link) still shows that the path is
   in use, so an earlier removal no longer accounts for a later absence. Its
@@ -314,11 +318,13 @@ clearance, and the private listener.
   writes the record, not the moment it read the note. If the owner lowers
   the label and a connection edits the note in between, the version saved by
   that edit is closed too. The operator reopens it as above.
-- A removal whose last record write failed stays on record as under way. A
-  look cannot tell the removed note from the same content put back afterwards,
-  so that removal stands until a look finds the path in use while it can write
-  the record. If the content is deleted again outside MCP before then, the
-  removal still accounts for the absence and the note stays restorable.
+- A look tells the note a removal took away from what replaced it by its
+  content. The same content put back outside MCP counts as the removed note in
+  two narrow cases: while a removal whose last record write failed is still on
+  record as under way, and when the removal came during the look's own read.
+  If that content is deleted again outside MCP before a later look finds it,
+  the removal still accounts for the absence and the note stays restorable.
+  Nothing is offered that the removal did not already leave restorable.
 - A note that was already missing when this version was installed has no
   record, so its history is closed, including a note removed through MCP
   before the upgrade.
