@@ -938,6 +938,9 @@ export class VaultStore {
       }
       const stamp = (name: string) => Number(name.slice(0, name.indexOf('-')));
       names.sort((a, b) => stamp(b) - stamp(a) || b.localeCompare(a));
+      // A version is saved of a note in place. One that is newer than the record shows the path in use after
+      // the removal on that record, which then accounts for no absence (see `storedSeal`).
+      if (!current && seal && names.length > 0 && stamp(names[0]!) > seal.newest) return [];
       for (const name of names) {
         if (stamp(name) <= cutoff) break;
         const saved = await this.loadVersion(path, name);

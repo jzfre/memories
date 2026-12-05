@@ -228,7 +228,9 @@ on it, in the periodic scan, and in its own writes.
   allow while the note exists, and are closed while it is missing. A version
   an earlier build saved after a record was written is counted at the next
   look at that note. A version is saved of a note in place, so a removal on a
-  record older than a saved version no longer accounts for an absence.
+  record older than a saved version no longer accounts for an absence. A
+  history or restore call for a missing note checks that itself, since
+  nothing is there for it to look at.
 - Version stamps only go up for a path, so "saved before" does not depend on
   the clock.
 - The operator's view is not restricted. The files stay in private history.

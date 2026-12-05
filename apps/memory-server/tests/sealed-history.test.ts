@@ -1331,6 +1331,23 @@ describe('a version that an earlier build saved after the record was written', (
     await expectClosed(versions, ['public', 'internal']);
   });
 
+  it('closes the history of a note that was removed, put back and deleted in Obsidian before the server looked at it again', async () => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const record = await readFile(sealFile(), 'utf8');
+    expect(JSON.parse(record).removed).toBe(true);
+    // The note is put back, and an earlier build saves a version of it and leaves the record as it was.
+    const back = text('internal', '# Plan\nput back');
+    await inObsidian(back);
+    await internal.write(PATH, text('internal', '# Plan\nedited'), sha(back));
+    await writeFile(sealFile(), record);
+    const versions = await fx.store.history(PATH);
+    expect(JSON.parse(record).newest).toBeLessThan(versions[0]!.createdAt);
+    await unlink(join(fx.vault, PATH));
+    await expectClosed(versions);
+  });
+
   it('is counted when a look reads which removal the note has come back from', async () => {
     await edited();
     const internal = scope('internal');
