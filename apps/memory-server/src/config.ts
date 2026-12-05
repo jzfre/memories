@@ -4,11 +4,18 @@ import { homedir } from 'node:os';
 import { z } from 'zod';
 import { VaultStore } from './vault.js';
 import { Maintenance } from './state.js';
+import { CLEARANCES, type Clearance } from './sensitivity.js';
 
-export interface VaultBinding { id: string; token: string; store: VaultStore; maintenance: Maintenance }
+export interface Credential { token: string; clearance: Clearance; private?: boolean }
+export interface VaultBinding { id: string; token: string; credentials?: Credential[]; store: VaultStore; maintenance: Maintenance }
+/** The legacy `token` as an internal credential (when non-empty) followed by `credentials`. */
+export function credentialsOf(vault: VaultBinding): Credential[] {
+  return [...(vault.token ? [{ token: vault.token, clearance: 'internal' as const }] : []), ...(vault.credentials ?? [])];
+}
 const id = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/);
 const absolute = z.string().refine(isAbsolute);
-const schema = z.object({ vaults: z.array(z.object({ id, path: absolute, state: absolute, token: z.string().optional() }).strict()).min(1) }).strict();
+const credential = z.object({ token: z.string(), clearance: z.enum(CLEARANCES), private: z.boolean().optional() }).strict();
+const schema = z.object({ vaults: z.array(z.object({ id, path: absolute, state: absolute, token: z.string().optional(), credentials: z.array(credential).optional() }).strict()).min(1) }).strict();
 
 async function canonical(path: string): Promise<string> {
   try { return await realpath(path); }
@@ -26,7 +33,7 @@ const contains = (parent: string, child: string) => {
 
 export async function validateVaults(vaults: VaultBinding[]) {
   if (!vaults.length || new Set(vaults.map(v => v.id)).size !== vaults.length || vaults.some(v => !id.safeParse(v.id).success)) throw new Error('Invalid or duplicate vault IDs');
-  const tokens = vaults.map(v => v.token).filter(Boolean);
+  const tokens = vaults.flatMap(v => credentialsOf(v).map(c => c.token));
   if (new Set(tokens).size !== tokens.length) throw new Error('Each vault must have a distinct credential');
   const paths: string[] = [];
   for (const v of vaults) {
@@ -55,7 +62,7 @@ export async function loadVaults(env: NodeJS.ProcessEnv): Promise<VaultBinding[]
   }
   const vaults = entries.map(v => {
     const store = new VaultStore(v.path, v.state);
-    return { id: v.id, token: v.token ?? '', store, maintenance: new Maintenance(store, v.state) };
+    return { id: v.id, token: v.token ?? '', credentials: v.credentials, store, maintenance: new Maintenance(store, v.state) };
   });
   await validateVaults(vaults);
   return vaults;

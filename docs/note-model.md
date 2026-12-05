@@ -37,6 +37,7 @@ real workflow. Preserve existing IDs, dates and unknown properties during cleanu
 ```markdown
 ---
 kind: note
+sensitivity: internal
 ---
 # Descriptive title
 
@@ -52,6 +53,7 @@ Links and dates that help verify or understand this note.
 ```markdown
 ---
 kind: project-description
+sensitivity: internal
 ---
 # Project title
 
@@ -75,6 +77,7 @@ Links to decisions, references and supporting context.
 ```markdown
 ---
 kind: decision
+sensitivity: internal
 ---
 # Decision title
 
@@ -121,31 +124,75 @@ flag unknown kinds or template mismatches without blocking a write.
 
 ## Sensitivity and agent authorization
 
-Today, `sensitivity` is descriptive metadata. Every HTTP credential grants all
-tools over one vault, including complete note text, search snippets, recent-note
-metadata, maintenance reports and history. A sensitivity value does not hide any
-of those surfaces. The server does not authenticate an agent's claimed name.
+The label in the note restricts; the clearance in the private registry grants.
+A note's `sensitivity` is `public`, `internal`, `confidential` or `secret`, and
+each credential carries a clearance of `public`, `internal` or `confidential`.
+A note above a connection's clearance is hidden from every tool, resource,
+report and history listing, and a hidden note answers like a missing path. A
+label that is missing means `internal`; one the server cannot read with
+certainty means `secret`. That includes a note whose first visible line is
+`---` but whose very first line is not exactly `---` (spaces or tabs after it
+allowed), such as a lone `---` rule after a blank line or a `---` beside a
+zero-width character; YAML that parses only with a warning (for example a
+custom tag such as `!custom`); and a `sensitivity` key repeated in another
+spelling. The
+levels and rules are in the [operating guide](filesystem-memories.md#sensitivity-levels).
 
-The existing enforceable boundary is the vault selected by the credential.
-Separate vaults and credentials can restrict which collection an agent reaches
-through MCP. That only works when the agent cannot obtain another credential or
-read the underlying vault, private history or backups through filesystem access.
-Local stdio inherits the local account's permissions.
+The label can be created at or below the clearance and raised up to it through
+MCP. An edit, overwrite or restore through MCP never lowers it, and no
+connection can write `secret`; lowering happens only in Obsidian. The grant
+lives outside editable notes, so an agent cannot change its own access by
+editing `sensitivity`. The server does not authenticate an agent's claimed
+name; the credential is the identity.
 
-For finer access within a vault, add distinct credential identities and a policy
-stored outside editable notes. Enforce that policy before every read, write,
-remove, restore and metadata response. Filter search, overview, folder counts,
-links and maintenance reports as well as full-note reads; otherwise they reveal
-restricted context. Restrict history and restore according to the same policy.
-An agent with ordinary note-write permission must not be able to change its own
-access by editing `sensitivity`.
+Known limits:
 
-A practical first extension would be credentials with read-only or read/write
-scope for one vault, followed by optional path scopes if the need is demonstrated.
-Default-deny rules, explicit revocation and negative integration tests belong in
-that implementation. Prompt instructions and MCP tool annotations help clients
-behave but do not enforce authorization. Keep this as a separate, reviewable
-change rather than silently turning existing descriptive labels into permissions.
+- The server cannot stop a connection from copying what it may read into a new
+  note with a lower label. Instructions cover this, and it is the reason a
+  `confidential` credential goes only to clients whose model runs on the owner's
+  machines. Marking the credential `private` makes the server refuse it on the
+  public route.
+- A connection can remove a note it can see and write a new note with a lower
+  label at the same path. That is the copy limit above in another form.
+- A client that guesses a hidden note's exact path can learn the path is taken
+  only by trying to create a note there with content it may write: a write
+  without a hash is refused, and a write with the empty create-only hash gets
+  the usual conflict, where on a free path either would create the note. Every
+  other call answers exactly as it does for a path that does not exist. That
+  includes a write that carries a hash, and a write whose content is above the
+  clearance or unreadable, which is refused before the path is looked at.
+- A link in a visible note already shows its target's name, hidden or not.
+- A cleanup agent may still rewrite a link to a hidden note because the report
+  calls it broken. Instructions discourage it and history keeps the earlier
+  version.
+- A saved version whose label cannot be read counts as `secret`, so that
+  version and everything older is closed to every connection. The files stay in
+  private history, where only the operator can recover them by hand.
+- Versions saved before a label was raised stay closed to connections below
+  the new label, also after the label is lowered again, and a note deleted,
+  renamed or moved outside MCP cannot be restored through MCP. The server
+  learns of a raise only when it looks at the note, so a label raised and
+  lowered again between two looks leaves the earlier versions open. The
+  [deployment guide](../deploy/README.md#sensitivity-levels) shows how to close
+  them for certain.
+- A misspelled key name (for example `sensitvity`) is not a label, so the note
+  counts as unlabelled (`internal`). Use the templates so the key is never
+  typed by hand.
+- `confidential` and `secret` notes are still plain files on the server host
+  and in history. For `secret` notes the owner can additionally keep them off
+  the server: an encryption plugin that stores a note as a non-Markdown file
+  (the server only serves `.md`), or a folder the server's sync excludes. Both
+  cost search and backlinks on that device.
+- Notes with broken frontmatter, readable before this change, become hidden
+  until the owner fixes them in Obsidian.
+- Protecting vault files, history or the registry from someone with file access
+  on the server host is an operational rule, not server code.
+
+Future work: credentials with read-only or read/write scope for one vault,
+followed by optional path scopes if the need is demonstrated. Default-deny
+rules, explicit revocation and negative integration tests belong in that
+change. Prompt instructions and MCP tool annotations help clients behave but do
+not enforce authorization.
 
 ## Other software improvements to consider
 

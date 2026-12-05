@@ -45,6 +45,8 @@ is descriptive only. Per-note access would require policy enforcement across
 search results, counts, links, resources, history and writes, plus isolation from
 independent filesystem access. Editable frontmatter must not grant permissions.
 See the [note model and authorization proposal](note-model.md).
+Since version 0.3.0 `sensitivity` is enforced; see
+[sensitivity and agent authorization](note-model.md#sensitivity-and-agent-authorization).
 
 Use a small set of kinds with one matching template per kind. The reconciled editorial model is
 `note`, `project-description`, and `decision`; specialized headings and existing
@@ -55,9 +57,10 @@ of legacy metadata and ordinary Markdown.
 Later work can add optional metadata linting, history pagination and explicit
 retention, a history-aware rename operation, and measured search improvements.
 History remains unbounded, and search currently reads the collection on each
-request. An unreadable or oversized note can fail a whole scan; any future
-partial-results mode should report skipped notes explicitly, not imply complete
-retrieval. Local filesystem checks do not isolate a malicious process with the
+request. A file the server cannot read, such as an oversized note, is left out
+of a scan and of what connections see; the maintenance command lists such files
+and the service log counts them, so retrieval is not silently incomplete for the
+operator. Local filesystem checks do not isolate a malicious process with the
 same OS permissions. External editors and Sync also do not share the MCP lock;
 hash checks reduce conflicts but cannot make the final operation transactional
 with those applications.

@@ -24,6 +24,13 @@ beforeEach(async () => {
 afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 
 describe('live Markdown access', () => {
+  it('reports each note’s sensitivity and still reads an unreadable label for the operator', async () => {
+    await writeFile(join(root, 'Conf.md'), '---\nsensitivity: confidential\ntitle: Kept\n---\n# Body');
+    await writeFile(join(root, 'Bad.md'), '---\naliases: [broken\n---\n# Fallback');
+    expect(await store.read('Conf.md')).toMatchObject({ sensitivity: 'confidential', title: 'Kept' });
+    expect(await store.read('Bad.md')).toMatchObject({ sensitivity: 'secret', title: 'Fallback' });
+  });
+
   it('preserves a UTF-8 BOM in hashes and remove/restore while still reading metadata', async () => {
     const content = '\uFEFF---\r\ntitle: Original title\r\ntags: [reference]\r\n---\r\n# Body title\r\nText [[Related]].\r\n';
     const original = Buffer.from(content, 'utf8');
@@ -355,7 +362,7 @@ describe('history validation and conditional restoration', () => {
     await writeFile(file, JSON.stringify(saved));
     await expect(store.restore('Life.md', version)).rejects.toMatchObject({ code: 'NOTE_TOO_LARGE' });
     expect((await store.read('Life.md')).content).toBe('# Current');
-    expect(await readdir(join(state, 'history', key))).toEqual([`${version}.json`]);
+    expect((await readdir(join(state, 'history', key))).sort()).toEqual([`${version}.json`, 'seal.json']);
   });
 
   it('reports invalid history JSON without echoing its contents', async () => {

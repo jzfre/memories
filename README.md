@@ -24,6 +24,10 @@ to private configuration without changing application code.
   in the environment where the agent runs, including VM/container guests.
 - `kb_peek.vault` must match the project's assignment. A missing or mismatched
   connection must stop memory access, without falling back to another vault.
+- Each note's `sensitivity` is `public`, `internal`, `confidential` or `secret`,
+  and each credential has a clearance that decides which levels it can see.
+  Hidden notes are invisible on every tool; see
+  [sensitivity levels](docs/filesystem-memories.md#sensitivity-levels).
 
 All nine tools, the overview resource, search results, and recoverable history
 stay within the authenticated vault. HTTP always requires a credential; an

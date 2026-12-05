@@ -33,6 +33,17 @@ try {
   parse(await client.callTool({ name: 'kb_edit', arguments: { path: 'Smoke.md', find: 'First', replace: 'Second', expected_hash: first.hash } }));
   const history = parse(await client.callTool({ name: 'kb_history', arguments: { path: 'Smoke.md' } }));
   await client.close();
+  await writeFile(join(vault, 'Hidden.md'), '---\nsensitivity: confidential\n---\n# Hidden');
+  client = await connect();
+  assert.equal((await client.callTool({ name: 'fetch', arguments: { id: 'Hidden.md' } })).isError, true);
+  assert.equal(parse(await client.callTool({ name: 'kb_peek', arguments: {} })).clearance, 'internal');
+  await client.close();
+  client = await connect({ MEMORIES_CLEARANCE: 'confidential' });
+  assert.match(parse(await client.callTool({ name: 'fetch', arguments: { id: 'Hidden.md' } })).text, /# Hidden/);
+  await client.close();
+  const badClearance = spawnSync(process.execPath, [entry, '--stdio'], { env: { ...env, MEMORIES_CLEARANCE: 'secret' }, encoding: 'utf8', timeout: 5000 });
+  assert.equal(badClearance.status, 1);
+  assert.match(badClearance.stderr, /Invalid clearance/);
   client = await connect();
   parse(await client.callTool({ name: 'kb_restore', arguments: { path: 'Smoke.md', version: history[0].version } }));
   assert.match(parse(await client.callTool({ name: 'fetch', arguments: { id: 'Smoke.md' } })).text, /First version/);

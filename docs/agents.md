@@ -10,7 +10,7 @@ Use your harness's documented MCP settings; the fields below describe the connec
 |---|---|
 | Remote, preferred when available | Streamable HTTP; URL `https://YOUR_HOST/mcp`; header `Authorization: Bearer YOUR_PRIVATE_TOKEN` |
 | Remote without custom headers | Streamable HTTP; URL `https://YOUR_HOST/YOUR_PRIVATE_TOKEN/mcp`; available only when the server operator enables `MEMORIES_CAPABILITY_URL=true`; choose no additional authentication |
-| Local process | Stdio; command `node`; arguments `/absolute/path/to/memories/apps/memory-server/dist/main.js`, `--stdio`; environment `MEMORIES_VAULT=/absolute/path/to/vault` and `MEMORIES_STATE=/absolute/path/outside/vault/memories-state` |
+| Local process | Stdio; command `node`; arguments `/absolute/path/to/memories/apps/memory-server/dist/main.js`, `--stdio`; environment `MEMORIES_VAULT=/absolute/path/to/vault` and `MEMORIES_STATE=/absolute/path/outside/vault/memories-state`, plus `MEMORIES_CLEARANCE` (`public`, `internal` or `confidential`; default `internal`) |
 
 The capability URL is itself a credential with the same access as the bearer token. Never put a real URL of that form in chat, notes, source control, screenshots or logs. The server does not implement OAuth. Each credential grants all nine tools over exactly one configured vault. Personal is the default client connection; a project's connection must replace it with that project's credential.
 
@@ -162,14 +162,69 @@ endings); copy it from the fetched note. kb_write with expected_hash="" creates
 only; replacing an existing note uses its fetched hash. On conflict, fetch and
 reconcile first. Authorized kb_remove requires the fetched hash and retains
 history. For kb_restore, choose the version by hash and time and pass the
-current hash, or expected_hash="" when recreating a missing note. Restore
-saves current content in history before replacing it.
+current hash, or expected_hash="" when recreating a note that kb_remove took
+away. A note deleted, renamed or moved in Obsidian has no history through MCP;
+report that and leave its recovery to the owner. Restore saves current content
+in history before replacing it.
 Preserve original facts, unique details and sources. Report material updates
 and unavailable access. Keep credentials out of notes and responses. Use
 discovered tool names and their current schemas.
 ```
 
 Instructions guide the current agent; they do not activate unrelated chats, grant access to chat histories, or schedule an AI to work in the background.
+
+## Sensitivity and clearance
+
+Each credential has a clearance (`public`, `internal` or `confidential`) that
+decides which notes the connection can see; see the
+[levels](filesystem-memories.md#sensitivity-levels). Choose the credential by
+where the model runs, not by where the harness runs. A local harness that calls
+a hosted model is hosted and gets an `internal` (or lower) credential. Only a
+client whose model runs on the owner's machines gets a `confidential`
+credential. The server cannot tell the difference, so this is the owner's rule.
+
+Put this in a project's agent instructions:
+
+```markdown
+### Memories sensitivity
+- Check the `clearance` that `kb_peek` returns; it is the highest level this connection can read.
+- A hosted model that sees a clearance above `internal` stops and reports a misconfiguration.
+- Every note returned by Memories reports its `sensitivity`.
+- `public`: may be quoted anywhere.
+- `internal`: use it for the owner's work; never put it in a public repository, issue, web request or third-party tool.
+- `confidential`: it stays on the owner's machines; never send it to a hosted model or external service.
+- Give a new note the label of its most sensitive source. Never lower a label.
+- Never read the vault, its history or the Memories configuration from the filesystem; use the MCP connection.
+- A link that looks broken may point to a note this connection cannot see. Leave it.
+```
+
+On a machine that holds a copy of the vault, add a deny rule to the harness
+settings. This Claude Code example uses the paths from
+`deploy/vaults.example.json`:
+
+```json
+{ "permissions": { "deny": [
+  "Read(//home/memories/memories-vault/**)",
+  "Read(//home/memories/.local/state/memories/**)",
+  "Read(//home/memories/services/memories/config/**)"
+] } }
+```
+
+- `Read(//absolute/path/**)` is the form for an absolute path: two leading
+  slashes. One leading slash is relative to the settings file, and `~/` is the
+  home directory.
+- A `Read` deny rule also blocks the Edit and Write tools on that path. It
+  applies to Grep and Glob on a best-effort basis. It does not cover the
+  NotebookEdit tool.
+- Shell commands are only partly covered. Recognised file commands are blocked,
+  but a script or a recursive search can still read the files. A real boundary
+  needs the harness sandbox or operating-system permissions.
+- To apply to every project on the machine, put the rule in the user settings
+  file `~/.claude/settings.json` or in managed settings.
+
+A deny rule is a second layer. A harness without per-path read denial must not
+run under an account that can read those folders. The first layer is not
+running agents where the vault, history and configuration files are.
 
 ## Tool names and usage
 

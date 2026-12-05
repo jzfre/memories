@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -126,7 +126,7 @@ test('navigation stays outside the vault and excludes note bodies', async () => 
   await writeFile(join(vault, 'Life.md'), content);
   await maintenance.refresh();
 
-  const overview = await readFile(join(state, 'overview.md'), 'utf8');
+  const overview = await maintenance.overview();
 
   expect(overview).toContain('My life');
   expect(overview).toContain('Life.md');
@@ -136,17 +136,29 @@ test('navigation stays outside the vault and excludes note bodies', async () => 
   expect((await store.list()).map(note => note.path)).toEqual(['Life.md']);
 });
 
+test('a scan leaves out a file it cannot read and reports it as deleted until it can be read again', async () => {
+  await writeFile(join(vault, 'Life.md'), '# Life\nBefore.');
+  await writeFile(join(vault, 'Grows.md'), '# Grows');
+  await maintenance.refresh();
+  await writeFile(join(vault, 'Grows.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+
+  expect(await maintenance.refresh()).toMatchObject({ noteCount: 1, changed: [], deleted: ['Grows.md'] });
+  expect(maintenance.skipped).toBe(1);
+
+  await writeFile(join(vault, 'Grows.md'), '# Grows again');
+  expect(await maintenance.refresh()).toMatchObject({ noteCount: 2, changed: ['Grows.md'], deleted: [] });
+  expect(maintenance.skipped).toBe(0);
+});
+
 test('a failed scan keeps the last good snapshot and does not block a later refresh', async () => {
   await writeFile(join(vault, 'Life.md'), '# Life\nBefore.');
   const previous = await maintenance.refresh();
-  const previousOverview = await readFile(join(state, 'overview.md'), 'utf8');
-  await writeFile(join(vault, 'Too large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  await chmod(join(vault, 'Life.md'), 0o000);
 
-  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'NOTE_TOO_LARGE' });
+  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'EACCES' });
 
+  await chmod(join(vault, 'Life.md'), 0o644);
   expect(await savedReport()).toEqual(previous);
-  expect(await readFile(join(state, 'overview.md'), 'utf8')).toBe(previousOverview);
-  await unlink(join(vault, 'Too large.md'));
   await writeFile(join(vault, 'Life.md'), '# Life\nRecovered.');
   expect((await maintenance.refresh()).changed).toEqual(['Life.md']);
 });
@@ -174,17 +186,14 @@ test('maintenance validates state containment before creating files or returning
   expect(() => new Maintenance(store, unsafe)).toThrow('same private state directory');
 });
 
-test('maintenance refuses symlinked reports and overviews without exposing or modifying their targets', async () => {
+test('maintenance refuses a symlinked report without exposing or modifying its target', async () => {
   await maintenance.refresh();
   const outside = join(base, 'outside.md');
   await writeFile(outside, 'outside private content');
-  await unlink(join(state, 'overview.md'));
-  await symlink(outside, join(state, 'overview.md'));
-  await expect(maintenance.overview()).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
-  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   await unlink(join(state, 'maintenance.json'));
   await symlink(outside, join(state, 'maintenance.json'));
   await expect(maintenance.status()).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
+  await expect(maintenance.refresh()).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
   expect(await readFile(outside, 'utf8')).toBe('outside private content');
 });
 
@@ -207,10 +216,10 @@ test.each(['null', '{}', '{"hashes":null}', '{"hashes":[]}'])('rejects structura
   expect(await readFile(join(state, 'maintenance.json'), 'utf8')).toBe(content);
 });
 
-test('rebuilds a missing overview from current notes', async () => {
+test('renders the overview from current notes without a saved overview file', async () => {
   await store.write('Home.md', '# Home');
   await maintenance.refresh();
-  await unlink(join(state, 'overview.md'));
+  expect(await readdir(state)).not.toContain('overview.md');
   expect(await maintenance.overview()).toContain('Home.md');
   expect((await store.read('Home.md')).content).toBe('# Home');
 });
