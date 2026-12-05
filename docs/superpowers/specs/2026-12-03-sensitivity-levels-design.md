@@ -211,7 +211,8 @@ on it, in the periodic scan, and in its own writes.
   read counts as having come back from any removal on record.
 - Anything in a note's place that the server cannot read as a note (a file too
   large or not UTF-8, a folder, a symbolic link) still shows that the path is
-  in use, so an earlier removal no longer accounts for a later absence. Its
+  in use, so an earlier removal no longer accounts for a later absence. That
+  holds for a write that finds such a thing in the way of its file, too. Its
   label is unknown and closes nothing. A fault of the host says nothing about
   the path and records nothing.
 - A look that finds a path empty writes nothing down. A vault that is not

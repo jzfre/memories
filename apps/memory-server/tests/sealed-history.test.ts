@@ -523,6 +523,31 @@ describe('a note that is gone without an MCP removal', () => {
     expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(note.hash);
   });
 
+  it.each([
+    ['a folder', 'before the create settled on its file'],
+    ['a symbolic link', 'before the create settled on its file'],
+    ['a folder', 'while the create was saving its temporary file'],
+    ['a symbolic link', 'while the create was saving its temporary file'],
+  ])('has its history closed when %s took its place %s, and that was deleted afterwards', async (what, moment) => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const versions = await fx.store.history(PATH);
+    const place = join(fx.vault, PATH);
+    // The create has looked at the empty path, and something takes the path before the create gets on.
+    const step = moment.startsWith('before') ? 'looked' : 'closeGone';
+    const real = (fx.store as any)[step].bind(fx.store);
+    vi.spyOn(fx.store as any, step).mockImplementationOnce(async (...args: unknown[]) => {
+      const result = await real(...args);
+      if (what === 'a folder') await mkdir(place);
+      else await symlink(join(fx.vault, 'Elsewhere.md'), place);
+      return result;
+    });
+    await expect(internal.write(PATH, text('internal', '# Plan\nnew'), '')).rejects.toMatchObject({ code: 'UNSAFE_PATH' });
+    await (what === 'a folder' ? rmdir(place) : unlink(place));
+    await expectClosed(versions);
+  });
+
   it.each(['a folder', 'a symbolic link'])('has its history closed when a listing found %s in its place and that was deleted afterwards', async what => {
     await edited();
     const internal = scope('internal');

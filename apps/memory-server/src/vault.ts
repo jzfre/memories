@@ -441,7 +441,13 @@ export class VaultStore {
     this.checkExpected(old, expectedHash);
     if (clearance !== undefined && old && below(next, old.sensitivity)) throw refused();
     const { vault } = await this.ready();
-    const file = await checkedPath(vault, path, true);
+    let file: string;
+    try { file = await checkedPath(vault, path, true); }
+    catch (error) {
+      // What stands in the way of the file shows the path in use, like anything a look finds there.
+      if (inPlace(error)) await this.recordSeen(path, undefined).catch(() => undefined);
+      throw error;
+    }
     const put = async () => {
       const temp = join(dirname(file), `.memories-${randomUUID()}.tmp`);
       const handle = await open(temp, 'wx', 0o600);
@@ -451,8 +457,8 @@ export class VaultStore {
           await handle.writeFile(content, 'utf8');
           await handle.sync();
         } finally { await handle.close(); }
-        await checkedPath(vault, path);
-        // Also catch external writes while the backup and temporary file were being saved.
+        // Also catch external writes while the backup and temporary file were being saved. The look checks the
+        // path again, and records what it finds in the way.
         this.checkExpected(await this.looked(path), old?.hash ?? '');
         await rename(temp, file);
         renamed = true;
