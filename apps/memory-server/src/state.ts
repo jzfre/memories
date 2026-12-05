@@ -43,7 +43,10 @@ function restrict(report: Report, visible: Note[]): Report {
 const MAX_STATE_BYTES = 64 * 1024 * 1024;
 
 export class Maintenance {
-  private pending?: Promise<Record<Clearance, Report>>;
+  /** The refresh under way, whether it has begun to read the vault, and the refresh that later calls share. */
+  private running?: Promise<Record<Clearance, Report>>;
+  private reading = false;
+  private queued?: Promise<Record<Clearance, Report>>;
   /** Files the latest scan left out because they could not be read. For the operator's log only; no report carries it. */
   skipped = 0;
   constructor(readonly store: VaultStore, readonly stateDir: string) {
@@ -54,8 +57,18 @@ export class Maintenance {
 
   /** One scan computes and saves the report of every clearance; returns the requested one. */
   async refresh(clearance: Clearance = 'internal'): Promise<Report> {
-    if (!this.pending) this.pending = this.run().finally(() => { this.pending = undefined; });
-    return (await this.pending)[clearance];
+    return (await this.fresh())[clearance];
+  }
+
+  // A call is never answered from a scan that began to read the vault before the call: a note raised above a
+  // clearance before the call must not be in its report. Such calls wait for that scan and share the next one.
+  private fresh(): Promise<Record<Clearance, Report>> {
+    if (!this.running) return this.running = this.run().finally(() => { this.running = undefined; this.reading = false; });
+    if (!this.reading) return this.running;
+    return this.queued ??= this.running.catch(() => undefined).then(() => {
+      this.queued = undefined;
+      return this.fresh();
+    });
   }
 
   view(clearance: Clearance): MaintenanceView {
@@ -87,19 +100,23 @@ export class Maintenance {
     const target = await checkedPath(state, name);
     const temporary = join(state, `.${name}.${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx', 0o600);
+    let renamed = false;
     try {
       try { await handle.writeFile(content, 'utf8'); await handle.sync(); }
       finally { await handle.close(); }
       await checkedPath(state, name);
       await rename(temporary, target);
+      renamed = true;
     } finally {
-      await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      // A report that is in place is saved, and has no temporary file left to remove.
+      if (!renamed) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
   }
 
   private async run() {
     const previous = {} as Record<Clearance, Report | undefined>;
     for (const clearance of CLEARANCES) previous[clearance] = await this.readReport(clearance);
+    this.reading = true;
     const { notes, unreadable } = await this.store.scan();
     const checkedAt = new Date().toISOString();
     const reports = {} as Record<Clearance, Report>;

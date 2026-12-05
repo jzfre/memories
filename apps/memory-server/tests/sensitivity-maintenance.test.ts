@@ -39,6 +39,29 @@ it('drops a raised note from the overview at once and reports it as deleted belo
   expect(JSON.parse(await readFile(join(fx.state, 'maintenance.confidential.json'), 'utf8')).changed).toEqual(['Internal.md']);
 });
 
+it('answers a call that arrives during a scan from the next scan, so a note raised before the call is left out', async () => {
+  const scan = fx.store.scan.bind(fx.store);
+  let reached!: () => void;
+  const read = new Promise<void>(resolve => { reached = resolve; });
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  // The periodic refresh has read the vault and has not answered yet.
+  const scans = vi.spyOn(fx.store, 'scan').mockImplementationOnce(async () => { const result = await scan(); reached(); await gate; return result; });
+  const periodic = fx.maintenance.refresh();
+  await read;
+  await writeFile(join(fx.vault, 'Internal.md'), text('secret', '# Internal title\nMARK_INTERNAL'));
+  const calls = [fx.maintenance.view('internal').refresh(), fx.maintenance.view('internal').refresh()];
+  resume();
+  expect(Object.keys((await periodic).hashes)).toContain('Internal.md');
+  for (const report of await Promise.all(calls)) {
+    expect(Object.keys(report.hashes)).toEqual(['Public.md', 'Unlabeled.md']);
+    expect(report).toMatchObject({ noteCount: 2, orphans: ['Public.md', 'Unlabeled.md'], changed: [] });
+  }
+  // Calls that arrive during one scan share the next.
+  expect(scans).toHaveBeenCalledTimes(2);
+  vi.restoreAllMocks();
+});
+
 it('never serves a report saved by the previous version', async () => {
   const paths = Object.keys(NOTES);
   await mkdir(fx.state, { recursive: true });

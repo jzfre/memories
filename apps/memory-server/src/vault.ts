@@ -445,6 +445,7 @@ export class VaultStore {
     const put = async () => {
       const temp = join(dirname(file), `.memories-${randomUUID()}.tmp`);
       const handle = await open(temp, 'wx', 0o600);
+      let renamed = false;
       try {
         try {
           await handle.writeFile(content, 'utf8');
@@ -454,7 +455,12 @@ export class VaultStore {
         // Also catch external writes while the backup and temporary file were being saved.
         this.checkExpected(await this.looked(path), old?.hash ?? '');
         await rename(temp, file);
-      } finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+        renamed = true;
+      } finally {
+        // Once the note is in place the write is done and there is no temporary file left: nothing that fails
+        // from here on may make it look as if no note was written.
+        if (!renamed) await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; });
+      }
     };
     if (old) {
       await this.backup(old);
@@ -524,12 +530,15 @@ export class VaultStore {
   private async saveJson(dir: string, name: string, value: unknown): Promise<void> {
     const temp = join(dir, `.${name}.${randomUUID()}.tmp`);
     const handle = await open(temp, 'wx', 0o600);
+    let renamed = false;
     try {
       try { await handle.writeFile(JSON.stringify(value), 'utf8'); await handle.sync(); }
       finally { await handle.close(); }
       await rename(temp, join(dir, name));
+      renamed = true;
     }
-    finally { await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
+    // A file that is in place is saved, and has no temporary file left to remove.
+    finally { if (!renamed) await unlink(temp).catch(error => { if (!hasCode(error, 'ENOENT')) throw error; }); }
   }
 
   private async backup(note: Note): Promise<void> {
@@ -592,13 +601,12 @@ export class VaultStore {
     return seal && saved !== undefined && saved > seal.newest ? { ...seal, newest: saved } : seal;
   }
 
-  // The removal a path's record holds now. Without the lock it is read before the path is.
+  // The removal a path's record holds now. Without the lock it is read before the path is. All of it comes
+  // from one read of the record, so that the stamp, the hash and the state belong to the same removal.
   private async removalBefore(key: string): Promise<Removal> {
     try {
       const seal = await this.loadSeal(key);
-      if (!seal?.removed) return NO_REMOVAL;
-      // The stamp as `standing` counts it.
-      return { stamp: Math.max(seal.newest, await this.newestSaved(key) ?? -1), took: seal.took, under: seal.removing };
+      return seal?.removed ? { stamp: seal.newest, took: seal.took, under: seal.removing } : NO_REMOVAL;
     } catch { return { stamp: Number.MAX_SAFE_INTEGER }; } // a record that cannot be read may hold any removal
   }
 
@@ -715,8 +723,9 @@ export class VaultStore {
     const saved = await this.newestSaved(key);
     if (saved === undefined) return undefined;
     // A version newer than its record was saved by an earlier build, which keeps no record: the record catches up,
-    // so that what is closed from here on includes that version.
-    if (seal) return saved > seal.newest ? { seal: { ...seal, newest: saved }, unsaved: true } : { seal, unsaved: false };
+    // so that what is closed from here on includes that version. A version is saved of a note in place, so the
+    // path was in use after the record was written, and a removal on it no longer accounts for an absence.
+    if (seal) return saved > seal.newest ? { seal: { ...seal, newest: saved, removed: false }, unsaved: true } : { seal, unsaved: false };
     // Versions without a record were saved by an earlier build and stay as open as their labels allow.
     // A record that cannot be read closes them all: nothing else is safe to assume.
     return { seal: { newest: saved, removed: false, closed: damaged ? { secret: saved } : {} }, unsaved: true };

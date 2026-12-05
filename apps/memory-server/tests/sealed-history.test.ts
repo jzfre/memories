@@ -737,6 +737,47 @@ describe('a note that is gone without an MCP removal', () => {
     expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(removed);
   });
 
+  it('stays restorable when another process starts removing it again right after a listing has read the record of its earlier removal', async () => {
+    await edited();
+    const internal = scope('internal');
+    await internal.remove(PATH, (await internal.read(PATH)).hash);
+    const back = text('internal', '# Plan\nput back');
+    await inObsidian(back);
+    const otherStore = new VaultStore(fx.vault, fx.state);
+    const save = (otherStore as any).saveSeal.bind(otherStore);
+    let underWay!: () => void;
+    const marked = new Promise<void>(resolve => { underWay = resolve; });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    vi.spyOn(otherStore as any, 'saveSeal').mockImplementation(async (...args: unknown[]) => {
+      await save(...args);
+      // The second removal is on record as under way, and waits before it deletes the note.
+      if ((args[1] as { removing?: true }).removing) { underWay(); await gate; }
+    });
+    const load = (fx.store as any).loadSeal.bind(fx.store);
+    let removal: Promise<unknown> | undefined;
+    vi.spyOn(fx.store as any, 'loadSeal').mockImplementation(async (...args: unknown[]) => {
+      const seal = await load(...args);
+      if (!removal) {
+        // The listing has read the record of the first removal. The second removal begins before it reads on.
+        removal = new VaultScope(otherStore, 'internal').remove(PATH, sha(back));
+        await marked;
+      }
+      return seal;
+    });
+    const witness = (fx.store as any).witnessScan.bind(fx.store);
+    vi.spyOn(fx.store as any, 'witnessScan').mockImplementationOnce(async (...looks: unknown[]) => {
+      finish();
+      await removal;
+      return witness(...looks);
+    });
+    await internal.list();
+    vi.restoreAllMocks();
+    const history = await internal.history(PATH);
+    expect(history).toHaveLength(4);
+    expect((await internal.restore(PATH, history[0]!.version, '')).hash).toBe(sha(back));
+  });
+
   it('is read once by the look that finds it back in place', async () => {
     await edited();
     const internal = scope('internal');

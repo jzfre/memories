@@ -178,7 +178,8 @@ on it, in the periodic scan, and in its own writes.
   its own before it creates the note. While the mark stands, also after a
   crash, it closes the earlier versions to every connection. A create that
   fails takes back its mark and nothing else, so a level that a look
-  recorded meanwhile stays.
+  recorded meanwhile stays. Once the note is in place the create has not
+  failed, whatever fails afterwards.
 - A removal is recorded before the note is deleted and taken back if the
   delete fails, so a removal that cannot be recorded removes nothing. The
   record of a removal holds the hash of the note it takes away, and until the
@@ -194,11 +195,12 @@ on it, in the periodic scan, and in its own writes.
 - A scan that a fault of the host stops still records what it saw before the
   fault. A history or restore call looks at the note once and answers from
   that look.
-- A look reads which removal the record holds before it reads the note. A note
-  then found in place has come back from that removal, even if it is deleted
-  again before the record is written; a removal that follows the look still
-  accounts for the absence. A scan does this for each note, right before it
-  reads that note.
+- A look reads which removal the record holds before it reads the note, in one
+  read of the record, so that the stamp, the hash and the state belong to the
+  same removal. A note then found in place has come back from that removal,
+  even if it is deleted again before the record is written; a removal that
+  follows the look still accounts for the absence. A scan does this for each
+  note, right before it reads that note.
 - If the record changes while the note is being read, the note is read again,
   and what the earlier read saw is recorded too. A removal the record shows by
   then came during that read. If the read found the note that removal took
@@ -225,7 +227,8 @@ on it, in the periodic scan, and in its own writes.
   before records existed have none: they stay as open as their own labels
   allow while the note exists, and are closed while it is missing. A version
   an earlier build saved after a record was written is counted at the next
-  look at that note.
+  look at that note. A version is saved of a note in place, so a removal on a
+  record older than a saved version no longer accounts for an absence.
 - Version stamps only go up for a path, so "saved before" does not depend on
   the clock.
 - The operator's view is not restricted. The files stay in private history.
@@ -239,7 +242,10 @@ on it, in the periodic scan, and in its own writes.
   appears as broken at that clearance, exactly like a link to a name that
   does not exist; otherwise a client could test guessed names against the
   report. Instructions tell agents to leave such links alone.
-- One vault scan per refresh serves all clearances.
+- One vault scan per refresh serves all clearances. A call is never answered
+  from a scan that began to read the vault before the call, so a note raised
+  before the call is not in its report. Calls that arrive during a scan wait
+  for it and share the next one.
 - The maintenance command, run by the operator on the host, also prints note
   counts per level, the paths whose label could not be read and the paths of
   files it could not read at all. Those lists never go through MCP. The
