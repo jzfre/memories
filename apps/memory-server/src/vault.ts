@@ -635,7 +635,10 @@ export class VaultStore {
       const removal = before === NO_RECORD ? NO_REMOVAL : await this.removalBefore(key);
       overtaken(look, found, removal);
       found = await read().then(note => ({ note }), (error: unknown) => ({ error }));
-      look = lookAt(path, found, removal.under && found.note?.hash === removal.took ? -1 : removal.stamp);
+      // A record whose stamp cannot be read may have changed unseen during the read: what was found counts as
+      // back from any removal.
+      const from = before === UNKNOWN_RECORD ? Number.MAX_SAFE_INTEGER : removal.stamp;
+      look = lookAt(path, found, removal.under && found.note?.hash === removal.took ? -1 : from);
       if (look) looks.push(look);
       if (await this.recordStamp(kept, key) === before) return { ...found, looks };
     }
