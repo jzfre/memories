@@ -210,7 +210,7 @@ on it, in the periodic scan, and in its own writes.
   is under way, and reads the note once more. If the lock is busy, its last
   read counts as having come back from any removal on record. So does a read
   made while a fault of the host keeps the look from telling whether the
-  record changed.
+  record changed, whatever it found.
 - Anything in a note's place that the server cannot read as a note (a file too
   large or not UTF-8, a folder, a symbolic link) still shows that the path is
   in use, so an earlier removal no longer accounts for a later absence. That

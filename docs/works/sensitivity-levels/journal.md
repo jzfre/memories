@@ -71,8 +71,8 @@ the clearance on the credential. A hidden note must be invisible on every tool.
 ## Validated
 
 - `pnpm test && pnpm typecheck && pnpm build && pnpm test:compiled`: exit 0;
-  15 test files, 357 tests passed; compiled stdio and HTTP smoke passed.
-- Each of the 94 record-keeping rules in `vault.ts` removed in turn: every
+  15 test files, 358 tests passed; compiled stdio and HTTP smoke passed.
+- Each of the 95 record-keeping rules in `vault.ts` removed in turn: every
   removal fails a test. A concurrent run over two stores sharing one state
   directory settled and never offered a version its record closes.
 - `git diff --check main...HEAD`: no output.

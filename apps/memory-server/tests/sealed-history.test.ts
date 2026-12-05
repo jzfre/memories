@@ -832,6 +832,39 @@ describe('a note that is gone without an MCP removal', () => {
     await expectClosed(versions);
   });
 
+  it('has its history closed when a listing could not tell whether its record changed while a removal that was cut short was on record, it was removed through MCP again and the same content was put back in Obsidian, and that was deleted before the listing wrote down what it saw', async () => {
+    await edited();
+    const first = await fx.store.read(PATH);
+    expect(sha(first.content)).toBe(first.hash);
+    // A removal that stopped before it deleted the note is still on record as under way.
+    const record = JSON.parse(await readFile(sealFile(), 'utf8'));
+    await writeFile(sealFile(), JSON.stringify({ ...record, removed: true, removing: true, took: first.hash }));
+    // A fault of the host that passes: the listing cannot find the saved versions when it starts.
+    vi.spyOn(fx.store as any, 'historyRoot').mockRejectedValueOnce(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+    const read = fx.store.read.bind(fx.store);
+    const other = new VaultScope(new VaultStore(fx.vault, fx.state), 'internal');
+    let done = false;
+    vi.spyOn(fx.store, 'read').mockImplementation(async (...args: Parameters<typeof read>) => {
+      if (!done && args[0] === PATH && args[1] === undefined) {
+        done = true;
+        await other.remove(PATH, first.hash);
+        await inObsidian(first.content);
+      }
+      return read(...args);
+    });
+    const witness = (fx.store as any).witnessScan.bind(fx.store);
+    vi.spyOn(fx.store as any, 'witnessScan').mockImplementationOnce(async (...looks: unknown[]) => {
+      await unlink(join(fx.vault, PATH));
+      return witness(...looks);
+    });
+    await scope('internal').list();
+    vi.restoreAllMocks();
+    expect(done).toBe(true);
+    const versions = await fx.store.history(PATH);
+    expect(versions).toHaveLength(3);
+    await expectClosed(versions);
+  });
+
   it('is read once by the look that finds it back in place', async () => {
     await edited();
     const internal = scope('internal');
