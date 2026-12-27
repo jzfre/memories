@@ -99,6 +99,16 @@ describe('live Markdown access', () => {
     ]);
   });
 
+  it('reads the target of a wikilink whose alias pipe is escaped inside a table', async () => {
+    const content = [
+      '| Note | Embed |', '|---|---|',
+      '| [[Folder/Target\\|shown name]] | ![[Embedded\\|300]] |',
+      '| [[Plain|alias]] | [[Folder/Target#Heading\\|section]] |',
+    ].join('\n');
+    await writeFile(join(root, 'Table.md'), content);
+    expect((await store.read('Table.md')).links).toEqual(['Folder/Target', 'Embedded', 'Plain']);
+  });
+
   it('reads malformed frontmatter as content without executing language directives', async () => {
     const content = '---js\nthrow new Error("must not execute")\n---\n# Plain';
     await writeFile(join(root, 'Plain.md'), content);
