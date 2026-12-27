@@ -196,7 +196,8 @@ function noteFrom(path: string, content: string, modifiedAt: number): Note {
     ? data.title.trim() : markdownTitle(body) ?? basename(path, '.md');
   const links = new Set<string>();
   const addLink = (raw: string): void => {
-    let target = raw.split('|')[0]!.split('#')[0]!.trim();
+    // Inside a table the alias pipe is written `\|`; that backslash is not part of the target.
+    let target = raw.split(/\\?\|/)[0]!.split('#')[0]!.trim();
     if (!target || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(target)) return;
     try { target = decodeURIComponent(target); } catch { /* A literal percent is legal in a filename. */ }
     if (/\.[a-z0-9]+$/i.test(target) && !/\.md$/i.test(target)) return;
