@@ -130,6 +130,13 @@ export async function checkedPath(base: string, path: string, createParents = fa
       if (info.isSymbolicLink() || (needsDirectory ? !info.isDirectory() : !info.isFile())) {
         throw new VaultError('UNSAFE_PATH', 'Symlinks and non-regular files are not accessible.');
       }
+      // Where the file system takes two spellings for one file (letter case, Unicode form), only the stored
+      // spelling is the note, so one file has one history. Under any other spelling nothing can be read, yet the
+      // path is not empty: a connection is answered as for a note it may not see, and a removal on record for
+      // that spelling stops accounting for an absence, as it does for anything else found in place.
+      if (parts[i] && basename(await realpath(current)) !== parts[i]) {
+        throw new VaultError('OTHER_SPELLING', 'The path is spelled differently from the stored file or folder.');
+      }
     } catch (error) {
       if (!hasCode(error, 'ENOENT')) throw error;
       if (createParents && needsDirectory) {
