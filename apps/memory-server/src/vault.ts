@@ -130,6 +130,9 @@ export async function checkedPath(base: string, path: string, createParents = fa
       if (info.isSymbolicLink() || (needsDirectory ? !info.isDirectory() : !info.isFile())) {
         throw new VaultError('UNSAFE_PATH', 'Symlinks and non-regular files are not accessible.');
       }
+      // Where the file system takes two spellings for one file (letter case, Unicode form), only the stored
+      // spelling is the note. Any other answers like a missing path, so one file has one history.
+      if (parts[i] && basename(await realpath(current)) !== parts[i]) throw notFound();
     } catch (error) {
       if (!hasCode(error, 'ENOENT')) throw error;
       if (createParents && needsDirectory) {

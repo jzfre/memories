@@ -60,6 +60,9 @@ The server reads the level this way:
 - Anything the server cannot read with certainty means `secret`: an opening `---` with no closing line (even when it is the whole file), a note whose first visible line is `---` but whose very first line is not exactly `---` (spaces or tabs after it allowed), for example a lone `---` rule after a blank line or a `---` with another invisible character before or after it, YAML that fails to parse, parses only with a warning (for example a custom tag such as `!custom`) or is not a mapping, a value that is not one of the four words, or more than one key spelling `sensitivity` in a different case or with stray spaces.
 - A misspelled key name, such as `sensitvity`, is not a label: the note counts as unlabelled (`internal`). Start notes from the templates so the key is never typed by hand.
 - A path the server cannot read and classify (too large, not UTF-8, a symlink, a name with a backslash) is hidden from a connection: it is left out of listings, search, the overview and reports, and answers like a missing path.
+- A path must be spelled exactly as the file is stored. On a disk that takes `plan.md` and `Plan.md` (or two
+  Unicode forms of one name) for the same file, any other spelling answers like a missing path, so a note has
+  one history.
 - Saved history versions are classified by the same rules.
 
 A note above a connection's clearance is hidden. It does not appear in `kb_peek`, `search`, the overview, folder counts, reports or history. `fetch` on it returns exactly what a missing path returns. Every returned note carries its `sensitivity`, and `kb_peek` also returns the connection's `clearance`.

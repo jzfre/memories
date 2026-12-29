@@ -328,4 +328,20 @@ describe('history by clearance', () => {
     await writeFile(join(historyDir('Stray.md'), 'stray.json'), '{}');
     expect(await internal.history('Stray.md')).toEqual([]);
   });
+
+  // Where two spellings are two files this holds by itself. Where they are one (macOS and Windows by default),
+  // only the stored spelling reaches the note, so no version is saved beside a record that a raise does not close.
+  it.each([
+    ['letter case', 'Plan.md', 'plan.md'],
+    ['Unicode form', 'Café.md'.normalize('NFC'), 'Café.md'.normalize('NFD')],
+  ])('opens no version through a second spelling of one file (%s) once a raise has closed its history', async (_name, stored, other) => {
+    const internal = new VaultScope(fx.store, 'internal');
+    await save(stored, text('internal', 'MARK_OLD'));
+    await internal.read(other).then(note => internal.write(other, text('internal', 'MARK_NEW'), note.hash)).catch(() => undefined);
+    await writeFile(join(fx.vault, stored), text('confidential', 'MARK_NEW'));
+    expect((await internal.list()).map(note => note.path)).toEqual(VISIBLE.internal);
+    await writeFile(join(fx.vault, stored), text('internal', 'cleaned'));
+    for (const spelling of [stored, other])
+      expect({ spelling, versions: await internal.history(spelling).catch(() => []) }).toEqual({ spelling, versions: [] });
+  });
 });
