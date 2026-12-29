@@ -36,7 +36,9 @@ path. Labels never go down through MCP. Maintenance keeps one report per
 clearance and renders the overview at read time. Source paths:
 `src/sensitivity.ts` (levels and classification), `src/scope.ts` (the bound
 store), `src/config.ts` (registry and credentials), `src/state.ts` (reports,
-overview, level counts). See the [operating guide](../filesystem-memories.md#sensitivity-levels)
+overview, level counts). The rules that must always hold, with the
+test that holds each, are in [security invariants](../security-invariants/README.md);
+`tests/sensitivity-invariants.test.ts` checks the ones that span tools. See the [operating guide](../filesystem-memories.md#sensitivity-levels)
 and the [note model](../note-model.md).
 
 ## Note changes and recovery
@@ -47,6 +49,9 @@ pass an empty `expected_hash` to avoid replacing a note recreated in the meantim
 A note that left the vault outside MCP cannot be restored through MCP, and
 versions saved before a path was seen above a connection's clearance stay
 closed to it: `VaultStore` keeps that record (`seal.json`) beside the versions.
+History is kept per path as spelled, so `checkedPath` accepts only the stored
+spelling of each path segment; on a disk where letter case or Unicode form does
+not tell two names apart, any other spelling answers like a missing path.
 Restoring an existing note accepts its current hash and preserves its current
 content in history. Omitting the restore precondition remains supported for
 older clients. Ordinary Markdown and existing frontmatter remain supported;

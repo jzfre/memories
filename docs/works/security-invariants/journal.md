@@ -1,0 +1,45 @@
+# Security invariants and regression tests
+
+## Asked
+
+Formal security invariants for the credential and clearance model, a
+requirements matrix, and a prioritized Vitest regression plan with a simplified
+reference implementation and synthetic documents. Then: fix what the work
+found, and turn the plan into tests.
+
+## Approach
+
+- [Rules, matrix and plan](../../security-invariants/README.md), with a small
+  in-memory model and 47 example tests beside it (not part of the suite).
+- The rules that span tools are checked against the real server in
+  `apps/memory-server/tests/sensitivity-invariants.test.ts`.
+
+## Decisions
+
+- The main check compares two vaults reply by reply: the fixture, and a twin
+  holding only the notes visible at that clearance. It replaces lists of marker
+  strings and fails when the server offers a tool the sweep does not call.
+- Found: on a disk that takes two spellings for one file, history was kept per
+  spelling, so a raise recorded under one left versions saved under the other
+  open. `checkedPath` now accepts only the stored spelling of each segment
+  (one `realpath` per segment); another spelling answers like a missing path.
+  Alternative not taken: keying history by the stored spelling, which would
+  have touched every record path.
+- The two oversized-upload tests failed in most runs on macOS with Node 24.16:
+  the server answers 413 and closes while the body is still being sent. They
+  now accept the closed connection as a refusal. The server was not changed.
+- Removing a note and restoring an older, lower-labelled version is the known
+  copy-down limit, not a lowered label.
+- No audit log was built. Rules AL-1 to AL-6 are proposed; the owner decides.
+
+## Validated
+
+On a clean copy, macOS (APFS), Node 24.16: 372 tests pass three runs in a row,
+`tsc --noEmit` clean. The spelling test fails without the fix. Eight faults
+seeded into the real source each made a test fail. Not run on Linux.
+
+## Changed
+
+`src/vault.ts` (`checkedPath`), `tests/sensitivity-invariants.test.ts` (new),
+`tests/sensitivity-store.test.ts`, `tests/server.test.ts`,
+`docs/security-invariants/`, `docs/filesystem-memories.md`, `docs/brain/architecture.md`.

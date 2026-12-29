@@ -30,6 +30,11 @@ async function connect(url: string) {
   return client;
 }
 function data(result: any) { return JSON.parse(result.content[0].text); }
+/** What became of an oversized upload. The server answers 413 and closes while the body is still on its way, so
+ *  the client may meet the closed connection before it reads the answer. Nothing ran either way. */
+const oversized = (request: Promise<Response>) =>
+  request.then(async response => ({ status: response.status, body: await response.json() })).catch(() => 'closed');
+const REFUSED_UPLOAD = [{ status: 413, body: { error: 'Payload too large' } }, 'closed'];
 
 describe('real HTTP MCP', () => {
   it('preserves public required fields, limits and default behavior across validator upgrades', async () => {
@@ -97,7 +102,7 @@ describe('real HTTP MCP', () => {
     expect((await fetch(running.url + '/other', { method: 'POST', headers, body: '{}' })).status).toBe(404);
     expect((await fetch(running.url, { method: 'POST', headers, body: '{' })).status).toBe(400);
     expect((await fetch(running.url, { method: 'POST', headers: { ...headers, 'content-type': 'application/jsonp' }, body: '{}' })).status).toBe(415);
-    expect((await fetch(running.url, { method: 'POST', headers, body: 'x'.repeat(3 * 1024 * 1024) })).status).toBe(413);
+    expect(REFUSED_UPLOAD).toContainEqual(await oversized(fetch(running.url, { method: 'POST', headers, body: 'x'.repeat(3 * 1024 * 1024) })));
     expect((await fetch(running.url, { headers })).status).toBe(405);
   });
 
@@ -109,12 +114,10 @@ describe('real HTTP MCP', () => {
         controller.close();
       },
     });
-    const response = await fetch(running.url, {
+    expect(REFUSED_UPLOAD).toContainEqual(await oversized(fetch(running.url, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: upload, duplex: 'half',
-    } as RequestInit);
-    expect(response.status).toBe(413);
-    expect(await response.json()).toEqual({ error: 'Payload too large' });
+    } as RequestInit)));
     const success = await fetch(running.url, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'kb_peek', arguments: {} } }),
