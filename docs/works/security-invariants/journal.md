@@ -10,7 +10,7 @@ found, and turn the plan into tests.
 ## Approach
 
 - [Rules, matrix and plan](../../security-invariants/README.md), with a small
-  in-memory model and 47 example tests beside it (not part of the suite).
+  in-memory model and 50 example tests beside it (not part of the suite).
 - The rules that span tools are checked against the real server in
   `apps/memory-server/tests/sensitivity-invariants.test.ts`.
 
@@ -31,6 +31,13 @@ found, and turn the plan into tests.
 - Removing a note and restoring an older, lower-labelled version is the known
   copy-down limit, not a lowered label.
 - No audit log was built. Rules AL-1 to AL-6 are proposed; the owner decides.
+- Review round 1 found the model at odds with the server or its own rules in
+  three places.
+  It now reads only plain `word: text` metadata and takes anything else as
+  `secret`, closes saved versions only on a label it could read, and lets a
+  refusal keep its reply when the log fails. The label-flip tests stop the
+  owner in `finally`, and the upload tests count only a closed connection as
+  a refusal, not an answer that fails to parse.
 
 ## Validated
 

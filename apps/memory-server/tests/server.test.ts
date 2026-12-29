@@ -31,9 +31,14 @@ async function connect(url: string) {
 }
 function data(result: any) { return JSON.parse(result.content[0].text); }
 /** What became of an oversized upload. The server answers 413 and closes while the body is still on its way, so
- *  the client may meet the closed connection before it reads the answer. Nothing ran either way. */
+ *  the client may meet the closed connection before it reads the answer. Nothing ran either way. Any other
+ *  failure, such as an answer that is not JSON, is thrown and fails the test. */
+const CLOSED_CONNECTION = ['EPIPE', 'ECONNRESET', 'UND_ERR_SOCKET'];
 const oversized = (request: Promise<Response>) =>
-  request.then(async response => ({ status: response.status, body: await response.json() })).catch(() => 'closed');
+  request.then(async response => ({ status: response.status, body: await response.json() })).catch((error: unknown) => {
+    if (error instanceof TypeError && CLOSED_CONNECTION.includes((error.cause as { code?: string } | undefined)?.code ?? '')) return 'closed';
+    throw error;
+  });
 const REFUSED_UPLOAD = [{ status: 413, body: { error: 'Payload too large' } }, 'closed'];
 
 describe('real HTTP MCP', () => {

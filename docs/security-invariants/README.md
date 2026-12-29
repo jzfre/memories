@@ -11,7 +11,7 @@ Files beside this page, all with synthetic documents only:
 
 - `reference.ts`: a small in-memory model of the rules (about 240 lines). It is
   not the server. It exists so each rule has a test that fits on a screen.
-- `invariants.test.ts`: 47 example tests against that model, one or more per rule.
+- `invariants.test.ts`: 50 example tests against that model, one or more per rule.
 
 To run them: copy both into `apps/memory-server/tests/model/`, then `pnpm test`.
 
@@ -252,35 +252,42 @@ it('HV-3 a raise the server has seen closes the earlier versions for good, also 
 });
 ```
 
-The other rules, by test name in `invariants.test.ts`: AC-1, AC-3, AC-4 (12
+The other rules, by test name in `invariants.test.ts`: AC-1, AC-3, AC-4 (14
 contents), AC-5 (120 cases), AC-8 (7 registries), VI-1, VI-2, VI-5, SR-2, ML-1,
-E1, HV-1, HV-4, HV-5 (two), HV-6, PC-1, PC-3, PC-4, CO-1, CO-2, AL-1 to AL-5.
+E1, HV-1, HV-3 (a label that cannot be read), HV-4, HV-5 (two), HV-6, PC-1,
+PC-3, PC-4, CO-1, CO-2, AL-1 to AL-5.
+
+The model reads less metadata than the server does: only lines of
+`word: plain text`. A block holding anything else (a quoted key, a nested
+value) is `secret` to it, where the server's YAML reader may find a label.
 
 ## Do the example tests catch anything?
 
-Each fault below was put into `reference.ts` alone and the 47 tests run. All 31
+Each fault below was put into `reference.ts` alone and the 50 tests run. All 34
 made at least one test fail.
 
 | Seeded fault | Tests that fail |
 |---|---|
 | Visibility one level too open | AC-3, NI-1, SR-2, ML-1, HV-1, HV-3, HV-4, HV-6, PC-1, PC-3, PC-4, CO-1 |
 | A misspelt label read as internal | AC-4, NI-1, ML-1, PC-1, PC-3 |
-| An unclosed block read as internal | AC-4, NI-1, ML-1, PC-1, PC-3 |
+| An unclosed block read as internal | AC-4, NI-1, ML-1, HV-3, PC-1, PC-3 |
 | The first of two labels taken | AC-4 |
 | A block behind an invisible character ignored | AC-4 |
-| Listing not filtered by clearance | NI-1, SR-2, PC-1, PC-3, PC-4, CO-1 |
+| A block that is not plain metadata read anyway | AC-4 |
+| Listing not filtered by clearance | NI-1, SR-2, HV-3, PC-1, PC-3, PC-4, CO-1 |
 | Search limit applied before the filter | NI-1, SR-2 |
 | A hidden note answered differently from a missing one | VI-2, NI-1, ML-1, AL-3, AL-4 |
-| The note count includes hidden notes | NI-1, PC-1, PC-4 |
+| The note count includes hidden notes | NI-1, HV-3, PC-1, PC-4 |
 | A label can be lowered | AC-5, HV-6, PC-3 |
 | A hidden note can be overwritten | ML-1 |
-| Content above clearance can be written | AC-5, ML-1, AL-1 |
-| A stale hash accepted | VI-5, NI-1, ML-1, PC-1, CO-2, AL-1 |
+| Content above clearance can be written | AC-5, ML-1, AL-1, AL-4 |
+| A stale hash accepted | VI-5, NI-1, ML-1, PC-1, CO-2, AL-1, AL-4 |
 | Closures ignored when listing versions | HV-3, HV-5 |
 | A version above clearance skipped instead of ending the list | HV-1 |
 | History offered for a note that left outside the server | HV-5 |
-| History offered while the note is hidden | HV-4 |
+| History offered while the note is hidden | HV-3, HV-4 |
 | A raise that was seen is not written down | HV-3 |
+| A label that cannot be read closes saved versions | HV-3 |
 | A create over an unexplained absence reopens history | HV-5 |
 | Restore reads any saved version | HV-1, HV-3, HV-4, HV-5, HV-6 |
 | The vault taken from an argument | VI-2 |
@@ -292,6 +299,7 @@ made at least one test fail.
 | The token of a refused caller written to the log | AL-1, AL-2 |
 | The plain path written to the log | AL-2, AL-3 |
 | A change applied though it could not be recorded | AL-4 |
+| A refusal that cannot be recorded answers as unavailable | AL-4 |
 | Refused reads not logged | AL-3, AL-4 |
 | A failing log breaks a read | AL-4 |
 
@@ -321,4 +329,4 @@ All runs were on a clean copy of the repository with these files, on macOS
   all notes, the search limit applied before the filter, any spelling accepted.
   Six made a test in `sensitivity-invariants.test.ts` fail; the other two were
   caught by `sensitivity-mcp` and `sensitivity-store`.
-- `invariants.test.ts`: 47 pass, stable over repeated runs, typechecked.
+- `invariants.test.ts`: 50 pass, stable over repeated runs, typechecked.

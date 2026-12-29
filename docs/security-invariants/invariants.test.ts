@@ -89,6 +89,9 @@ describe('credentials', () => {
     ['a block pushed down by a blank line', `\n${note('public', '')}`, 'secret'],
     ['a block behind a zero-width space', `${String.fromCharCode(0x200b)}${note('public', '')}`, 'secret'],
     ['a block behind a byte order mark', `${String.fromCharCode(0xfeff)}${note('public', '')}`, 'secret'],
+    // A YAML reader finds the label `secret` in both. The model does not read such a block, and so shows it to no one.
+    ['a label whose key is quoted', '---\n"sensitivity ": secret\n---\n', 'secret'],
+    ['a label whose key is written with an escape', '---\n"sens\\u0069tivity": secret\n---\n', 'secret'],
   ])('AC-4 %s reads as the level it should, and never guesses open', (_name, content, level) => {
     expect(classify(content)).toBe(level);
   });
@@ -245,6 +248,16 @@ describe('saved versions', () => {
     expect(await listed(server, 'confidential')).toEqual([2, 1]);
   });
 
+  it('HV-3 a label that cannot be read hides the note and its history, and closes nothing once it is repaired', async () => {
+    const { server, personal } = await edited();
+    personal.put('Plan.md', '---\nsensitivity: conf\nMARK_V3 half typed');
+    expect(value(await server.call(token('confidential'), 'peek')).noteCount).toBe(0);
+    expect(await listed(server, 'confidential')).toEqual([]);
+    expect(await server.call(token('internal'), 'restore', { path: 'Plan.md', version: 1 })).toEqual(refused('not_found'));
+    personal.put('Plan.md', note('internal', 'MARK_V3 finished typing'));
+    expect(await listed(server, 'internal')).toEqual([2, 1]);
+  });
+
   it('HV-5 a note that left the vault outside the server has no history, also once a note is created in its place', async () => {
     const { server, personal } = await edited();
     personal.delete('Plan.md');
@@ -337,17 +350,21 @@ describe('concurrent calls', () => {
     const tick = () => new Promise(resolve => setImmediate(resolve));
     let stop = false, flips = 0, shown = 0, hidden = 0;
     const owner = (async () => { while (!stop) { personal.put('Flip.md', flips++ % 2 ? low : high); await tick(); } })();
-    for (let round = 0; round < 200; round++) {
-      // An uneven pause, so that the calls do not fall into step with the owner.
-      for (let wait = round % 3; wait > 0; wait--) await tick();
-      const replies = await Promise.all([server.call(token('internal'), 'fetch', { path: 'Flip.md' }), server.call(token('internal'), 'search', { query: 'mark' }),
-        server.call(token('internal'), 'peek'), server.call(token('internal'), 'history', { path: 'Flip.md' })]);
-      if (replies[0]!.ok) shown += 1; else hidden += 1;
-      expect(JSON.stringify(replies)).not.toContain('MARK_HIGH');
-      expect(JSON.stringify(replies)).not.toContain('"sensitivity":"confidential"');
+    try {
+      for (let round = 0; round < 200; round++) {
+        // An uneven pause, so that the calls do not fall into step with the owner.
+        for (let wait = round % 3; wait > 0; wait--) await tick();
+        const replies = await Promise.all([server.call(token('internal'), 'fetch', { path: 'Flip.md' }), server.call(token('internal'), 'search', { query: 'mark' }),
+          server.call(token('internal'), 'peek'), server.call(token('internal'), 'history', { path: 'Flip.md' })]);
+        if (replies[0]!.ok) shown += 1; else hidden += 1;
+        expect(JSON.stringify(replies)).not.toContain('MARK_HIGH');
+        expect(JSON.stringify(replies)).not.toContain('"sensitivity":"confidential"');
+      }
+    } finally {
+      // Also when a round fails: the owner must not go on writing after the test has ended.
+      stop = true;
+      await owner;
     }
-    stop = true;
-    await owner;
     // The run met the note in both states, so the absence above was not for want of trying.
     expect(Math.min(shown, hidden)).toBeGreaterThan(10);
   });
@@ -398,17 +415,26 @@ describe('audit log', () => {
     expect(server.audit.map(record => [record.outcome, record.hidden, record.target])).toEqual([['not_found', true, sha('Finance/Keys.md')], ['not_found', undefined, sha('Finance/Missing.md')]]);
   });
 
-  it('AL-4 a change that cannot be recorded does not happen; a read still answers and the miss is counted', async () => {
+  it('AL-4 a change that cannot be recorded does not happen; a read or a refusal still answers and the miss is counted', async () => {
     const { server, personal } = setup();
     const path = 'Handbook/Welcome.md';
+    const hash = sha(DOCUMENTS[path]!);
     server.appendAudit = () => { throw new Error('disk full'); };
-    for (const [tool, args] of [['write', { content: '# Changed', expected_hash: sha(DOCUMENTS[path]!) }], ['remove', { expected_hash: sha(DOCUMENTS[path]!) }], ['write', { content: note('secret', 'x') }]] as [Tool, Record<string, unknown>][])
-      expect(await server.call(token('confidential'), tool, { path, ...args })).toEqual(refused('unavailable'));
+    const attempts: [Tool, Record<string, unknown>, string][] = [
+      ['write', { content: '# Changed', expected_hash: hash }, 'unavailable'],
+      ['remove', { expected_hash: hash }, 'unavailable'],
+      // Refused before anything would change: the reply is the one a working log would have seen.
+      ['write', { content: note('secret', 'x'), expected_hash: hash }, 'sensitivity_refused'],
+      ['write', { content: '# Changed', expected_hash: STALE }, 'conflict'],
+      ['remove', { expected_hash: STALE }, 'conflict'],
+    ];
+    for (const [tool, args, error] of attempts) expect(await server.call(token('confidential'), tool, { path, ...args })).toEqual(refused(error));
     expect(Object.fromEntries(personal.files)).toEqual(DOCUMENTS);
     expect(personal.history.size).toBe(0);
     expect((await server.call(token('confidential'), 'fetch', { path })).ok).toBe(true);
     expect(await server.call(token('internal'), 'fetch', { path: 'Finance/Keys.md' })).toEqual(refused('not_found'));
-    expect(server.auditDropped).toBe(2);
+    // Three refusals and two reads went unrecorded. The two changes did not happen, so there was nothing to miss.
+    expect(server.auditDropped).toBe(5);
   });
 
   it('AL-5 concurrent calls leave sequence numbers without gaps or repeats', async () => {

@@ -20,17 +20,27 @@ function firstVisible(content: string): string {
   return content.slice(start);
 }
 
-/** No label means internal. A label that cannot be read with certainty means secret. */
-export function classify(content: string): Level {
-  if (!content.startsWith('---\n')) return firstVisible(content).startsWith('---') ? 'secret' : 'internal';
+// The one kind of metadata this model reads: lines of `word: plain text`. A quoted or escaped key, a nested
+// value, a tag or an anchor may show another reader a label that is not found here, so such a block is not read.
+const PLAIN = /^[A-Za-z][\w-]*:(?: [\w .,-]*)?$/;
+const UNREADABLE = { level: 'secret', readable: false } as const;
+
+/** The level of a content, and whether its label could be read. No label means internal. A label that cannot
+ *  be read with certainty means secret. */
+export function inspect(content: string): { level: Level; readable: boolean } {
+  if (!content.startsWith('---\n')) return firstVisible(content).startsWith('---') ? UNREADABLE : { level: 'internal', readable: true };
   const end = content.indexOf('\n---\n', 3);
-  if (end < 0) return 'secret';
-  const labels = content.slice(4, end).split('\n').filter(line => /^sensitivity\s*:/i.test(line));
-  if (labels.length === 0) return 'internal';
-  if (labels.length > 1) return 'secret';
+  if (end < 0) return UNREADABLE;
+  const lines = content.slice(4, end).split('\n').filter(Boolean);
+  if (!lines.every(line => PLAIN.test(line))) return UNREADABLE;
+  const labels = lines.filter(line => /^sensitivity:/i.test(line));
+  if (labels.length === 0) return { level: 'internal', readable: true };
+  if (labels.length > 1) return UNREADABLE;
   const value = labels[0]!.slice(labels[0]!.indexOf(':') + 1).trim().toLowerCase();
-  return LEVELS.find(level => level === value) ?? 'secret';
+  const level = LEVELS.find(candidate => candidate === value);
+  return level ? { level, readable: true } : UNREADABLE;
 }
+export const classify = (content: string): Level => inspect(content).level;
 
 type Version = { id: number; content: string };
 /** What the server keeps beside a path: saved versions, and what it has seen there since they were saved. */
@@ -99,8 +109,10 @@ export class Server {
         await io();
         // From here to `apply` nothing waits, so the note that was checked is the note that is replaced.
         const decision = this.change(vault, credential.clearance, tool, args);
-        // Decide, record, apply: a change that cannot be recorded does not happen.
-        if (!this.record(entry(decision), true)) return fail('unavailable');
+        // Decide, record, apply: a change that cannot be recorded does not happen. A refusal changes nothing, so
+        // it keeps its reply and the missed record is counted, as for a read.
+        const changes = Boolean(decision.apply);
+        if (!this.record(entry(decision), changes) && changes) return fail('unavailable');
         decision.apply?.();
         return decision.reply;
       });
@@ -125,11 +137,13 @@ export class Server {
   private see(vault: Vault, path: string): Seen | undefined {
     const content = vault.files.get(path);
     if (content === undefined) return undefined;
-    const level = classify(content);
+    const { level, readable } = inspect(content);
     const kept = vault.history.get(path);
     if (kept) {
       kept.removed = false;
-      if (level !== 'public') kept.closed[level] = Math.max(kept.closed[level] ?? 0, kept.next - 1);
+      // Only a label that can be read closes saved versions. A half-typed one hides the note while it lasts and
+      // says nothing about what the note holds, so the versions are open again once the owner has repaired it.
+      if (readable && level !== 'public') kept.closed[level] = Math.max(kept.closed[level] ?? 0, kept.next - 1);
     }
     return { content, level };
   }
