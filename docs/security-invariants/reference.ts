@@ -13,8 +13,8 @@ export const allows = (clearance: Clearance, level: Level) => level !== 'secret'
 export const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 /** Whether two tokens are the same, in a time that does not depend on where they first differ. */
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
-/** At least 32 printable ASCII characters, none of which a URL or a header would change. */
-const usable = (token: string) => /^[\x21-\x7e]{32,}$/.test(token) && !/[/?#%\\]/.test(token);
+/** At least 32 characters, all from the set that a URL leaves as it is. The server takes a few more. */
+const usable = (token: string) => /^[A-Za-z0-9._~-]{32,}$/.test(token);
 
 // Zero-width characters and the byte order mark, by code point: a fence hidden behind one may hide a label.
 const INVISIBLE = new Set([0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]);

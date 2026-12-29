@@ -11,7 +11,7 @@ Files beside this page, all with synthetic documents only:
 
 - `reference.ts`: a small in-memory model of the rules (about 240 lines). It is
   not the server. It exists so each rule has a test that fits on a screen.
-- `invariants.test.ts`: 55 example tests against that model, one or more per rule.
+- `invariants.test.ts`: 56 example tests against that model, one or more per rule.
 
 To run them: copy both into `apps/memory-server/tests/model/`, then `pnpm test`.
 
@@ -253,7 +253,7 @@ it('HV-3 a raise the server has seen closes the earlier versions for good, also 
 ```
 
 The other rules, by test name in `invariants.test.ts`: AC-1, AC-3, AC-4 (16
-contents), AC-5 (120 cases), AC-8 (9 registries), VI-1, VI-2, VI-5, ML-2
+contents), AC-5 (120 cases), AC-8 (10 registries), VI-1, VI-2, VI-5, ML-2
 (folder counts), SR-2, ML-1, E1, HV-1, HV-3 (a label that cannot be read), HV-4, HV-5 (two), HV-6, PC-1,
 PC-3, PC-4, CO-1, CO-2, AL-1 to AL-5.
 
@@ -264,7 +264,7 @@ find a label.
 
 ## Do the example tests catch anything?
 
-Each fault below was put into `reference.ts` alone and the 55 tests run. All 38
+Each fault below was put into `reference.ts` alone and the 56 tests run. All 39
 made at least one test fail.
 
 | Seeded fault | Tests that fail |
@@ -299,6 +299,7 @@ made at least one test fail.
 | A token matched by its beginning | AC-1 |
 | A registry may hold a `secret` clearance | AC-8 |
 | A registry may hold a token with a space or a slash | AC-8 |
+| A registry may hold a token that a URL would encode | AC-8 |
 | Fetch checks one read and returns another | CO-1 |
 | Changes not serialized, with a wait between check and apply | CO-2 |
 | The token of a refused caller written to the log | AL-1, AL-2 |
@@ -334,4 +335,4 @@ All runs were on a clean copy of the repository with these files, on macOS
   all notes, the search limit applied before the filter, any spelling accepted.
   Six made a test in `sensitivity-invariants.test.ts` fail; the other two were
   caught by `sensitivity-mcp` and `sensitivity-store`.
-- `invariants.test.ts`: 55 pass, stable over repeated runs, typechecked.
+- `invariants.test.ts`: 56 pass, stable over repeated runs, typechecked.
