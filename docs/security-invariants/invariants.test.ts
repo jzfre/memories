@@ -92,6 +92,9 @@ describe('credentials', () => {
     // A YAML reader finds the label `secret` in both. The model does not read such a block, and so shows it to no one.
     ['a label whose key is quoted', '---\n"sensitivity ": secret\n---\n', 'secret'],
     ['a label whose key is written with an escape', '---\n"sens\\u0069tivity": secret\n---\n', 'secret'],
+    // A YAML reader rejects both blocks, so neither label counts.
+    ['a repeated key beside the label', '---\nsensitivity: public\ntitle: first\ntitle: second\n---\n', 'secret'],
+    ['a list begun on the line of its key', '---\nsensitivity: public\ntags: - first\n---\n', 'secret'],
   ])('AC-4 %s reads as the level it should, and never guesses open', (_name, content, level) => {
     expect(classify(content)).toBe(level);
   });
@@ -163,6 +166,12 @@ describe('what a connection can learn', () => {
     // A tool added to the server and not to the sweep fails here, before it can leak unnoticed.
     expect([...swept].sort()).toEqual([...TOOLS].sort());
     for (const path of hiddenFrom(clearance)) expect(JSON.stringify(full)).not.toContain(marker(path));
+  });
+
+  it('ML-2 a folder named like a built-in property is counted like any other', async () => {
+    const { server } = setup({ 'constructor/Note.md': note('public', 'a'), '__proto__/Note.md': note('public', 'b'), '__proto__/Other.md': note('secret', 'c') });
+    const { noteCount, folders } = value(await server.call(token('internal'), 'peek'));
+    expect({ noteCount, folders: Object.entries(folders).sort() }).toEqual({ noteCount: 2, folders: [['__proto__', 1], ['constructor', 1]] });
   });
 
   it('SR-2 a hidden note never takes a place in a limited result', async () => {

@@ -219,9 +219,14 @@ it('CO-1 a label that flips while calls are under way never yields a reply above
     for (let round = 0; round < 150; round++) {
       const replies = await Promise.all([client.callTool({ name: 'fetch', arguments: { id: 'Flip.md' } }), client.callTool({ name: 'search', arguments: { query: 'flip' } }),
         client.callTool({ name: 'kb_peek', arguments: { topic: 'mark' } }), client.callTool({ name: 'kb_history', arguments: { path: 'Flip.md' } }), client.readResource({ uri: 'memories://overview' })]);
-      if (replies[0]!.isError) hidden += 1; else shown += 1;
-      expect(JSON.stringify(replies)).not.toContain('MARK_HIGH');
-      expect(JSON.stringify(replies)).not.toContain('"sensitivity":"confidential"');
+      // What the connection reads: the text of every tool result and resource, which is JSON inside a string.
+      const read = replies.flatMap((reply: any) => [...(reply.content ?? []), ...(reply.contents ?? [])]).map((part: any) => String(part.text)).join('\n');
+      const label = (level: string) => new RegExp(`"sensitivity":\\s*"${level}"`);
+      if (replies[0]!.isError) hidden += 1;
+      // A shown note is found by the same pattern, so its absence below is not for want of a match.
+      else { shown += 1; expect(read).toMatch(label('internal')); }
+      expect(read).not.toContain('MARK_HIGH');
+      expect(read).not.toMatch(label('confidential'));
     }
   } finally {
     // Also when a round fails: the owner must have stopped writing before the fixture is removed.

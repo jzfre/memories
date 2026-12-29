@@ -61,7 +61,8 @@ The server reads the level this way:
 - A misspelled key name, such as `sensitvity`, is not a label: the note counts as unlabelled (`internal`). Start notes from the templates so the key is never typed by hand.
 - A path the server cannot read and classify (too large, not UTF-8, a symlink, a name with a backslash) is hidden from a connection: it is left out of listings, search, the overview and reports, and answers like a missing path.
 - A path must be spelled exactly as the file is stored. On a disk that takes `plan.md` and `Plan.md` (or two
-  Unicode forms of one name) for the same file, any other spelling answers like a missing path, so a note has
+  Unicode forms of one name) for the same file, any other spelling is answered like a note the connection may
+  not see: it reads like a missing path, and no note can be written, created or restored there. A note so has
   one history.
 - Saved history versions are classified by the same rules.
 

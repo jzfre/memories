@@ -37,7 +37,8 @@ describe('reading by clearance', () => {
     await writeFile(join(fx.vault, 'Large.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
     await writeFile(join(fx.vault, 'Binary.md'), Buffer.from([0xff, 0xfe, 0xfd]));
     await symlink(join(fx.vault, 'Public.md'), join(fx.vault, 'Link.md'));
-    for (const path of ['Large.md', 'Binary.md', 'Link.md', 'Area/Secret.md/x.md', 'Public.md/x.md', 'Area/Missing.md/x.md']) {
+    // The last three are other spellings of a note, a folder and an extension: one file on some disks, none on others.
+    for (const path of ['Large.md', 'Binary.md', 'Link.md', 'Area/Secret.md/x.md', 'Public.md/x.md', 'Area/Missing.md/x.md', 'public.md', 'area/Confidential.md', 'Internal.MD']) {
       const error = await scope.read(path).catch(caught => caught);
       expect({ path, code: error.code, message: error.message }).toEqual({ path, code: missing.code, message: missing.message });
     }
@@ -343,5 +344,33 @@ describe('history by clearance', () => {
     await writeFile(join(fx.vault, stored), text('internal', 'cleaned'));
     for (const spelling of [stored, other])
       expect({ spelling, versions: await internal.history(spelling).catch(() => []) }).toEqual({ spelling, versions: [] });
+  });
+
+  // A removal through the server accounts for an absence only while the path is empty. Where two spellings are
+  // one file, a note stored under the other spelling is at that path: the removal stops accounting for it, as it
+  // does when the note comes back under its own name. Where they are two files the removed note is untouched.
+  it.each([
+    ['letter case', 'plan.md', 'Plan.md'],
+    ['Unicode form', 'Café.md'.normalize('NFC'), 'Café.md'.normalize('NFD')],
+  ])('closes the history of a removed note once a note under another spelling (%s) is seen in its place', async (_name, removed, taken) => {
+    const internal = new VaultScope(fx.store, 'internal');
+    await save(removed, text('internal', 'MARK_OLD'));
+    const edited = await internal.write(removed, text('internal', 'MARK_NEWER'), (await internal.read(removed)).hash);
+    await internal.remove(removed, edited.hash);
+    const versions = await internal.history(removed);
+    expect(versions).toHaveLength(2);
+    await writeFile(join(fx.vault, taken), text('confidential', 'MARK_HIGH')); // the owner, outside the server
+    const oneFile = await readFile(join(fx.vault, removed)).then(() => true, () => false);
+    expect(await internal.history(removed)).toEqual(oneFile ? [] : versions);
+    for (const expected of [undefined, '']) {
+      const refused = await internal.write(removed, text('internal', 'MARK_MINE'), expected).then(() => 'written', error => error.code);
+      expect({ expected, refused }).toEqual({ expected, refused: oneFile ? (expected === undefined ? 'UNAVAILABLE_PATH' : 'STALE_WRITE') : 'written' });
+      if (!oneFile) await unlink(join(fx.vault, removed));
+    }
+    expect(await readFile(join(fx.vault, taken), 'utf8')).toBe(text('confidential', 'MARK_HIGH'));
+    await unlink(join(fx.vault, taken));
+    if (!oneFile) return;
+    expect(await internal.history(removed)).toEqual([]);
+    expect(await internal.restore(removed, versions[0]!.version, '').then(() => 'restored', error => error.code)).toBe('NOT_FOUND');
   });
 });

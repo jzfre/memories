@@ -11,7 +11,7 @@ Files beside this page, all with synthetic documents only:
 
 - `reference.ts`: a small in-memory model of the rules (about 240 lines). It is
   not the server. It exists so each rule has a test that fits on a screen.
-- `invariants.test.ts`: 50 example tests against that model, one or more per rule.
+- `invariants.test.ts`: 53 example tests against that model, one or more per rule.
 
 To run them: copy both into `apps/memory-server/tests/model/`, then `pnpm test`.
 
@@ -24,7 +24,7 @@ starts with the id of its rule below.
 | Finding | State |
 |---|---|
 | The new checks pass on the current server, including "a connection gets exactly the replies of a vault in which the hidden notes do not exist" over every tool and the overview | No leak found |
-| HV-9 failed: on a file system that takes two spellings for one file (macOS and Windows by default: letter case, Unicode form), a version saved through a second spelling stayed open after a raise closed the note's history, once the label was lowered again. Linux hosts were not affected | Fixed in the working tree: `checkedPath` in `src/vault.ts` answers any spelling but the stored one like a missing path. Test added to `tests/sensitivity-store.test.ts` |
+| HV-9 failed: on a file system that takes two spellings for one file (macOS and Windows by default: letter case, Unicode form), a version saved through a second spelling stayed open after a raise closed the note's history, once the label was lowered again. Linux hosts were not affected | Fixed with this page: `checkedPath` in `src/vault.ts` accepts only the stored spelling. Any other is answered like a note the connection may not see, and counts as a path in use, so a removal on record for that spelling stops accounting for the absence. Only a call on that spelling sees this; a listing does not link a stored name to a record kept under another spelling. Tests added to `tests/sensitivity-store.test.ts` |
 | No audit log exists. The design lists it as a non-goal | Rules AL-1 to AL-6 proposed below; two decisions needed first |
 | Two existing upload tests in `tests/server.test.ts` fail in most runs on Node 24.16 on macOS (`write EPIPE`: the client is still sending 3 MiB when the server answers 413). Same rate with and without the fix above | Fixed in the tests: a connection the server closed mid-upload now counts as a refusal, like the 413 |
 
@@ -252,18 +252,19 @@ it('HV-3 a raise the server has seen closes the earlier versions for good, also 
 });
 ```
 
-The other rules, by test name in `invariants.test.ts`: AC-1, AC-3, AC-4 (14
-contents), AC-5 (120 cases), AC-8 (7 registries), VI-1, VI-2, VI-5, SR-2, ML-1,
-E1, HV-1, HV-3 (a label that cannot be read), HV-4, HV-5 (two), HV-6, PC-1,
+The other rules, by test name in `invariants.test.ts`: AC-1, AC-3, AC-4 (16
+contents), AC-5 (120 cases), AC-8 (7 registries), VI-1, VI-2, VI-5, ML-2
+(folder counts), SR-2, ML-1, E1, HV-1, HV-3 (a label that cannot be read), HV-4, HV-5 (two), HV-6, PC-1,
 PC-3, PC-4, CO-1, CO-2, AL-1 to AL-5.
 
 The model reads less metadata than the server does: only lines of
-`word: plain text`. A block holding anything else (a quoted key, a nested
-value) is `secret` to it, where the server's YAML reader may find a label.
+`word: plain text`, each key once. A block holding anything else (a quoted
+key, a nested value) is `secret` to it, where the server's YAML reader may
+find a label.
 
 ## Do the example tests catch anything?
 
-Each fault below was put into `reference.ts` alone and the 50 tests run. All 34
+Each fault below was put into `reference.ts` alone and the 53 tests run. All 37
 made at least one test fail.
 
 | Seeded fault | Tests that fail |
@@ -274,10 +275,13 @@ made at least one test fail.
 | The first of two labels taken | AC-4 |
 | A block behind an invisible character ignored | AC-4 |
 | A block that is not plain metadata read anyway | AC-4 |
-| Listing not filtered by clearance | NI-1, SR-2, HV-3, PC-1, PC-3, PC-4, CO-1 |
+| A repeated key read anyway | AC-4 |
+| A value that begins like a list read anyway | AC-4 |
+| Listing not filtered by clearance | NI-1, ML-2, SR-2, HV-3, PC-1, PC-3, PC-4, CO-1 |
 | Search limit applied before the filter | NI-1, SR-2 |
 | A hidden note answered differently from a missing one | VI-2, NI-1, ML-1, AL-3, AL-4 |
-| The note count includes hidden notes | NI-1, HV-3, PC-1, PC-4 |
+| The note count includes hidden notes | NI-1, ML-2, HV-3, PC-1, PC-4 |
+| Folders counted on a plain object | ML-2 |
 | A label can be lowered | AC-5, HV-6, PC-3 |
 | A hidden note can be overwritten | ML-1 |
 | Content above clearance can be written | AC-5, ML-1, AL-1, AL-4 |
@@ -319,7 +323,7 @@ All runs were on a clean copy of the repository with these files, on macOS
 (APFS, not case-sensitive) and Node 24.16.
 
 - Before any change: 359 tests; the two upload tests failed in most runs, the rest passed.
-- Now: 372 tests, all passing in three runs in a row; `tsc --noEmit` clean.
+- Now: 374 tests, all passing in three runs in a row; `tsc --noEmit` clean.
 - The HV-9 test fails without the fix in `checkedPath` and passes with it. It
   was not run on Linux, where the file system keeps the two spellings apart
   and the rule holds without the fix.
@@ -329,4 +333,4 @@ All runs were on a clean copy of the repository with these files, on macOS
   all notes, the search limit applied before the filter, any spelling accepted.
   Six made a test in `sensitivity-invariants.test.ts` fail; the other two were
   caught by `sensitivity-mcp` and `sensitivity-store`.
-- `invariants.test.ts`: 50 pass, stable over repeated runs, typechecked.
+- `invariants.test.ts`: 53 pass, stable over repeated runs, typechecked.

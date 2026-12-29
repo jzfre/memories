@@ -51,7 +51,9 @@ versions saved before a path was seen above a connection's clearance stay
 closed to it: `VaultStore` keeps that record (`seal.json`) beside the versions.
 History is kept per path as spelled, so `checkedPath` accepts only the stored
 spelling of each path segment; on a disk where letter case or Unicode form does
-not tell two names apart, any other spelling answers like a missing path.
+not tell two names apart, any other spelling raises `OTHER_SPELLING`. Like
+everything else found in place that cannot be read, it reads like a missing
+path, refuses a create, and ends a removal's account of the path's absence.
 Restoring an existing note accepts its current hash and preserves its current
 content in history. Omitting the restore precondition remains supported for
 older clients. Ordinary Markdown and existing frontmatter remain supported;

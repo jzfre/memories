@@ -10,7 +10,7 @@ found, and turn the plan into tests.
 ## Approach
 
 - [Rules, matrix and plan](../../security-invariants/README.md), with a small
-  in-memory model and 50 example tests beside it (not part of the suite).
+  in-memory model and 53 example tests beside it (not part of the suite).
 - The rules that span tools are checked against the real server in
   `apps/memory-server/tests/sensitivity-invariants.test.ts`.
 
@@ -38,10 +38,17 @@ found, and turn the plan into tests.
   refusal keep its reply when the log fails. The label-flip tests stop the
   owner in `finally`, and the upload tests count only a closed connection as
   a refusal, not an answer that fails to parse.
+- Review round 2: answering another spelling as a missing path left a removal
+  on record for it accounting for an absence although the path was in use.
+  `checkedPath` now raises `OTHER_SPELLING`, which every caller already treats
+  as something in place that cannot be read. Known limit: a listing does not
+  link a stored name to a record under another spelling; a call on it does.
+  The label-flip test searched escaped JSON for a quoted pattern, which could
+  not match; it now reads the decoded text and checks the pattern can match.
 
 ## Validated
 
-On a clean copy, macOS (APFS), Node 24.16: 372 tests pass three runs in a row,
+On a clean copy, macOS (APFS), Node 24.16: 374 tests pass three runs in a row,
 `tsc --noEmit` clean. The spelling test fails without the fix. Eight faults
 seeded into the real source each made a test fail. Not run on Linux.
 

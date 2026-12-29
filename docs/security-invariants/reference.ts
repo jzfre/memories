@@ -20,9 +20,10 @@ function firstVisible(content: string): string {
   return content.slice(start);
 }
 
-// The one kind of metadata this model reads: lines of `word: plain text`. A quoted or escaped key, a nested
-// value, a tag or an anchor may show another reader a label that is not found here, so such a block is not read.
-const PLAIN = /^[A-Za-z][\w-]*:(?: [\w .,-]*)?$/;
+// The one kind of metadata this model reads: lines of `word: plain text`, each key once. A quoted or escaped
+// key, a nested value, a tag or an anchor may show another reader a label that is not found here, and a YAML
+// reader rejects a repeated key, so such a block is not read.
+const PLAIN = /^[A-Za-z][\w-]*:(?: +(?:[A-Za-z0-9][\w .,-]*)?)?$/;
 const UNREADABLE = { level: 'secret', readable: false } as const;
 
 /** The level of a content, and whether its label could be read. No label means internal. A label that cannot
@@ -33,6 +34,7 @@ export function inspect(content: string): { level: Level; readable: boolean } {
   if (end < 0) return UNREADABLE;
   const lines = content.slice(4, end).split('\n').filter(Boolean);
   if (!lines.every(line => PLAIN.test(line))) return UNREADABLE;
+  if (new Set(lines.map(line => line.slice(0, line.indexOf(':')))).size !== lines.length) return UNREADABLE;
   const labels = lines.filter(line => /^sensitivity:/i.test(line));
   if (labels.length === 0) return { level: 'internal', readable: true };
   if (labels.length > 1) return UNREADABLE;
@@ -176,9 +178,10 @@ export class Server {
     const { clearance } = credential;
     if (tool === 'peek') {
       const notes = await this.visible(vault, clearance);
-      const folders: Record<string, number> = {};
-      for (const note of notes) { const folder = note.path.includes('/') ? note.path.split('/')[0]! : '(root)'; folders[folder] = (folders[folder] ?? 0) + 1; }
-      return { reply: ok({ vault: credential.vault, clearance, noteCount: notes.length, folders }) };
+      // A map, so that a folder named like a built-in property (`constructor`, `__proto__`) is counted like any other.
+      const folders = new Map<string, number>();
+      for (const note of notes) { const folder = note.path.includes('/') ? note.path.split('/')[0]! : '(root)'; folders.set(folder, (folders.get(folder) ?? 0) + 1); }
+      return { reply: ok({ vault: credential.vault, clearance, noteCount: notes.length, folders: Object.fromEntries(folders) }) };
     }
     if (tool === 'search') {
       const terms = String(args.query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
