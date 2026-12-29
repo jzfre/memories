@@ -1,6 +1,6 @@
 // A deliberately small model of the authorization rules: in memory, no I/O, synthetic documents only.
 // It exists so that each invariant has a test that fits on a screen. It is not the server.
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 
 export const LEVELS = ['public', 'internal', 'confidential', 'secret'] as const;
 export type Level = (typeof LEVELS)[number];
@@ -11,6 +11,10 @@ const rank = (level: Level) => LEVELS.indexOf(level);
 /** True when a note at `level` may be shown to `clearance`. No clearance reaches `secret`. */
 export const allows = (clearance: Clearance, level: Level) => level !== 'secret' && rank(level) <= rank(clearance);
 export const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+/** Whether two tokens are the same, in a time that does not depend on where they first differ. */
+const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
+/** At least 32 printable ASCII characters, none of which a URL or a header would change. */
+const usable = (token: string) => /^[\x21-\x7e]{32,}$/.test(token) && !/[/?#%\\]/.test(token);
 
 // Zero-width characters and the byte order mark, by code point: a fence hidden behind one may hide a label.
 const INVISIBLE = new Set([0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]);
@@ -91,13 +95,13 @@ export class Server {
   /** An invalid registry never yields a server. */
   constructor(private readonly registry: readonly Credential[], private readonly vaults: Readonly<Record<string, Vault>>) {
     const tokens = registry.map(credential => credential.token);
-    const invalid = registry.some(credential => credential.token.length < 32 || !CLEARANCES.includes(credential.clearance) || !Object.hasOwn(vaults, credential.vault));
+    const invalid = registry.some(credential => !usable(credential.token) || !CLEARANCES.includes(credential.clearance) || !Object.hasOwn(vaults, credential.vault));
     if (!registry.length || invalid || new Set(tokens).size !== tokens.length) throw new Error('Invalid registry');
   }
 
   /** Every call is authenticated by itself; the credential alone selects the vault and the clearance. */
   async call(token: string, tool: Tool, args: Args = {}): Promise<Reply> {
-    const credential = this.registry.find(candidate => candidate.token === token);
+    const credential = this.registry.find(candidate => same(candidate.token, token));
     const target = typeof args.path === 'string' ? sha(args.path) : null;
     if (!credential) {
       this.record({ credential: null, vault: null, clearance: null, tool, target, outcome: 'unauthorized' }, false);

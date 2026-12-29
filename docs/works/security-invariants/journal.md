@@ -10,7 +10,7 @@ found, and turn the plan into tests.
 ## Approach
 
 - [Rules, matrix and plan](../../security-invariants/README.md), with a small
-  in-memory model and 53 example tests beside it (not part of the suite).
+  in-memory model and 55 example tests beside it (not part of the suite).
 - The rules that span tools are checked against the real server in
   `apps/memory-server/tests/sensitivity-invariants.test.ts`.
 
@@ -45,6 +45,8 @@ found, and turn the plan into tests.
   link a stored name to a record under another spelling; a call on it does.
   The label-flip test searched escaped JSON for a quoted pattern, which could
   not match; it now reads the decoded text and checks the pattern can match.
+- Review round 3 named token checks without detail: the model now compares
+  tokens in constant time and refuses the tokens `http.ts` refuses.
 
 ## Validated
 

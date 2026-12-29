@@ -112,6 +112,8 @@ describe('credentials', () => {
 
   it.each([
     ['a short token', [{ id: 'a', token: 'short', vault: 'personal', clearance: 'internal' }]],
+    ['a token with a space in it', [{ id: 'a', token: token('a b'), vault: 'personal', clearance: 'internal' }]],
+    ['a token that a URL would change', [{ id: 'a', token: token('a/b'), vault: 'personal', clearance: 'internal' }]],
     ['one token used twice', [{ id: 'a', token: token('a'), vault: 'personal', clearance: 'public' }, { id: 'b', token: token('a'), vault: 'work', clearance: 'internal' }]],
     ['a secret clearance', [{ id: 'a', token: token('a'), vault: 'personal', clearance: 'secret' }]],
     ['an unknown clearance', [{ id: 'a', token: token('a'), vault: 'personal', clearance: 'admin' }]],
